@@ -65,6 +65,10 @@ class Problem(Exception):
     """Something the poster needs to fix. Shown in the Slack thread."""
 
 
+def _amount_text(item: dict) -> str:
+    return item["cols"].get(COL["amount"], {}).get("text", "") or ""
+
+
 def item_url(board_id: int, item_id: str) -> str:
     return f"{MONDAY_ACCOUNT_URL}/boards/{board_id}/pulses/{item_id}"
 
@@ -133,6 +137,8 @@ class Runner:
     def items(self, board_id: int) -> list[dict]:
         if board_id not in self.board_items:
             self.board_items[board_id] = self.monday.expense_items(board_id)
+            for it in self.board_items[board_id]:
+                it["_board"] = board_id
         return self.board_items[board_id]
 
     def run(self) -> None:
@@ -211,6 +217,7 @@ class Runner:
                     problems.append(f"*{receipt.vendor or 'Receipt'}*: {p}")
 
         lines = [line for line in lines if line]  # None = logged on an earlier run
+        problems = list(dict.fromkeys(problems))  # split parts can hit the same problem
         if problems:
             self.stats.needs_attention += 1
             if warned and not has_new_reply and not lines and all(p in last_bot_text for p in problems):
@@ -272,21 +279,23 @@ class Runner:
                 return found
         return None
 
-    def logged_whole(self, ref: str) -> dict | None:
-        """This file logged as a whole entry (plain ref or old-style #n lines) on any expense board.
-        Per-property parts (ref@property) don't count: a statement only partly logged still needs attention."""
-        base = ref.split("#")[0]
+    def logged_whole(self, ref: str, total: float | None) -> dict | None:
+        """This file logged as one whole entry (exactly this ref, for the receipt's full total) on any expense
+        board. Older runs logged single lines of a statement under the plain ref, so an entry for less than the
+        total doesn't count: a statement only partly logged still needs attention."""
+        if total is None:
+            return None
         for country in COUNTRIES:
             for board_id in self.boards.known(country):
-                found = file_logged(self.items(board_id), base, include_parts=False)
-                if found:
+                found = already_logged(self.items(board_id), ref)
+                if found and abs(abs(float(_amount_text(found).replace(",", "") or 0)) - abs(total)) <= 0.02:
                     return found
         return None
 
     def log_receipt(self, r: Receipt, files: list[SlackFile], ref: str, posted: date,
                     poster: str, text: str, permalink: str, split: bool = False,
                     group: SplitGroup | None = None) -> str | None:
-        if not split and not group and self.logged_whole(ref):
+        if not split and not group and self.logged_whole(ref, r.total):
             return None  # logged on an earlier run; don't re-raise problems the first run already got past
         if not r.readable or r.total is None:
             raise Problem(r.problem or "I couldn't read the total on this receipt. Please post a clearer photo.")
@@ -381,8 +390,14 @@ class Runner:
         if split:
             done, ref = split_logged(items, ref, amount)
         elif group:
-            # A per-property part. Also counts as done if this file was logged before in another shape.
+            # A per-property part. If an older version of the bot logged part of this file in another shape
+            # (plain ref or ref#n), don't guess which parts are missing: ask a person to finish it.
             done = self.logged_anywhere(country, ref)
+            done_ref = done["cols"].get(COL["statement_ref"], {}).get("text", "") if done else ""
+            if done and "@" not in done_ref:
+                raise Problem(f"Part of this statement was logged on an earlier run (${_amount_text(done)}): "
+                              f"{item_url(done.get("_board", board_id), done['id'])}\n"
+                              f"Please check which properties are still missing and log those by hand.")
         else:
             done = already_logged(items, ref) or (own_board and already_logged(self.items(own_board), ref))
         if done:
@@ -424,10 +439,17 @@ class Runner:
 
         match = find_statement_match(items, amount, when, account, any_date=moved or bank_moved)
         if not match and not r.not_duplicate:
-            dup = find_duplicate(items, amount, when, prop["name"] if prop else None, ref.split(":")[1])
+            # Any of the country's boards: the other post may have been booked to the month the bank paid it.
+            dup, dup_board = None, board_id
+            for b_id in dict.fromkeys([board_id] + self.boards.known(country)):
+                dup = find_duplicate(self.items(b_id) if b_id != board_id else items, amount, when,
+                                     prop["name"] if prop else None, ref.split(":")[1])
+                if dup:
+                    dup_board = b_id
+                    break
             if dup:
                 raise Problem(f"This looks like the same bill already logged from another post ({when:%b %d}, ${r.total:,.2f}): "
-                              f"{item_url(board_id, dup['id'])}\nIf it's a separate charge, reply \"not a duplicate\" and I'll log it.")
+                              f"{item_url(dup_board, dup['id'])}\nIf it's a separate charge, reply \"not a duplicate\" and I'll log it.")
         if match:
             cols = match["cols"]
             update = {
