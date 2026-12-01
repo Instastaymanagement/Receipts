@@ -13,9 +13,11 @@ from .config import (
 )
 from .bank import BankStatements
 from .boards import BoardManager
-from .extractor import IMAGE_TYPES, MAX_IMAGE_BYTES, Extractor, Receipt
+import re
+
+from .extractor import IMAGE_TYPES, MAX_IMAGE_BYTES, TEXT_TYPES, Extractor, Receipt
 from .matching import (
-    already_logged, booking_month, split_by_property, split_logged, find_duplicate, find_statement_match,
+    already_logged, booking_month, file_logged, split_by_property, split_logged, find_duplicate, find_statement_match,
     resolve_account, resolve_property,
 )
 from .monday_api import Monday
@@ -28,6 +30,8 @@ RETRY_WARNINGS = os.environ.get("RETRY_WARNINGS", "").lower() in ("1", "true", "
 # Manual runs can re-check specific ✅ posts (Slack message timestamps, comma separated).
 # Receipts already on Monday are skipped, so only missing ones get added.
 RECHECK = {t.strip() for t in os.environ.get("RECHECK_POSTS", "").split(",") if t.strip()}
+# A thread reply that just says to skip the post: nothing gets logged and the post is closed.
+SKIP_REPLY = re.compile(r"^\s*(skip|ignore|don'?t log( this| it)?|do not log( this| it)?|not an expense)[.!]?\s*$", re.I)
 
 
 @dataclass
@@ -65,13 +69,20 @@ def item_url(board_id: int, item_id: str) -> str:
     return f"{MONDAY_ACCOUNT_URL}/boards/{board_id}/pulses/{item_id}"
 
 
-def load_files(slack: Slack, msg: dict) -> list[SlackFile]:
+def load_files(slack: Slack, msg: dict, extra: list[dict] | None = None) -> list[SlackFile]:
+    """The post's files, then any files people attached in thread replies (extra), e.g. a PDF posted
+    because the bot couldn't open the original attachment."""
     files = []
-    for f in msg.get("files", []):
+    posted = [(f, "") for f in msg.get("files", [])] + [(f, "(posted in a thread reply) ") for r in (extra or []) for f in r.get("files", [])]
+    for f, label in posted:
+        f = {**f, "name": label + f.get("name", "receipt")}
         if f.get("mode") == "tombstone" or not f.get("url_private_download"):
             continue
         mimetype = f.get("mimetype", "")
         original = slack.download(f["url_private_download"])
+        if mimetype in TEXT_TYPES or f.get("filetype") == "html":
+            files.append(SlackFile(f.get("name", "receipt"), mimetype, original, original, "text/html"))
+            continue
         if mimetype == "application/pdf" or (mimetype in IMAGE_TYPES and len(original) <= MAX_IMAGE_BYTES):
             files.append(SlackFile(f.get("name", "receipt"), mimetype, original, original, mimetype))
             continue
@@ -85,12 +96,12 @@ def load_files(slack: Slack, msg: dict) -> list[SlackFile]:
     return files
 
 
-def thread_text(slack: Slack, channel: str, msg: dict) -> tuple[str, bool, str]:
+def thread_text(slack: Slack, channel: str, msg: dict) -> tuple[str, bool, str, list[dict]]:
     """Post text plus human thread replies, whether there's a reply newer than the bot's last one,
-    and the bot's last reply text."""
+    the bot's last reply text, and the human replies themselves (for attached files and "skip")."""
     text = msg.get("text", "")
     if not msg.get("reply_count"):
-        return text, False, ""
+        return text, False, "", []
     replies = slack.replies(channel, msg["ts"])
     bot = [r for r in replies if r.get("user") == slack.bot_user_id or r.get("bot_id")]
     last_bot = max(bot, key=lambda r: float(r["ts"]), default=None)
@@ -98,7 +109,8 @@ def thread_text(slack: Slack, channel: str, msg: dict) -> tuple[str, bool, str]:
     human = [r for r in replies if r.get("user") != slack.bot_user_id and not r.get("bot_id")]
     if human:
         text += "\n\nThread replies (newest last):\n" + "\n".join(f"- {r.get('text', '')}" for r in human)
-    return text, any(float(r["ts"]) > last_bot_ts for r in human), (last_bot or {}).get("text", "")
+    human = [r for r in human if r.get("ts") != msg.get("ts")]
+    return text, any(float(r["ts"]) > last_bot_ts for r in human), (last_bot or {}).get("text", ""), human
 
 
 class Runner:
@@ -139,10 +151,16 @@ class Runner:
                 continue
             warned = self.slack.bot_user_id in reacted.get(WARN_REACTION, [])
             try:
-                text, has_new_reply, last_bot_text = thread_text(self.slack, self.channel, msg)
+                text, has_new_reply, last_bot_text, human = thread_text(self.slack, self.channel, msg)
                 if warned and not has_new_reply and not RETRY_WARNINGS:
                     continue  # waiting for someone to reply with the fix
-                self.process(msg, text, warned, has_new_reply, last_bot_text)
+                if human and SKIP_REPLY.match(human[-1].get("text", "")):
+                    self.slack.reply(self.channel, msg["ts"], ":white_check_mark: Skipped as asked; nothing logged from this post.")
+                    self.slack.react(self.channel, msg["ts"], DONE_REACTION)
+                    if warned:
+                        self.slack.unreact(self.channel, msg["ts"], WARN_REACTION)
+                    continue
+                self.process(msg, text, warned, has_new_reply, last_bot_text, human)
             except Exception:
                 # Bot/API failure, not the poster's fault: no reaction, so it retries next run.
                 self.stats.errors += 1
@@ -150,11 +168,12 @@ class Runner:
                 traceback.print_exc()
         self.post_summary()
 
-    def process(self, msg: dict, text: str, warned: bool, has_new_reply: bool, last_bot_text: str = "") -> None:
+    def process(self, msg: dict, text: str, warned: bool, has_new_reply: bool, last_bot_text: str = "",
+                human: list[dict] | None = None) -> None:
         ts = msg["ts"]
         posted = datetime.fromtimestamp(float(ts), TZ)
         poster = self.slack.user_name(msg.get("user", ""))
-        files = load_files(self.slack, msg)
+        files = load_files(self.slack, msg, human)
         readable = [(i, f) for i, f in enumerate(files) if f.for_claude]
 
         lines, problems = [], []
@@ -230,6 +249,29 @@ class Runner:
             "description": f"{r.description} ({self.props_by_id[pid]['name']} share of a ${r.total:,.2f} statement covering {names})",
         }) for pid, amount, part_tax, line_idx in split]
 
+    def split_problem(self, r: Receipt) -> str:
+        """Why a statement covering several properties couldn't be split, in words the poster can act on."""
+        unmatched = [li.name for li in r.line_items if li.price and li.property_id not in self.props_by_id]
+        if unmatched:
+            shown = "; ".join(f"'{n[:60]}'" for n in unmatched[:5]) + (" ..." if len(unmatched) > 5 else "")
+            return (f"This statement covers several properties, but {len(unmatched)} line(s) don't name a listed "
+                    f"property: {shown}. Reply with the property for those lines (e.g. \"Spruce Lower = 306 Spruce Main\").")
+        lines_total = sum(li.price for li in r.line_items if li.price)
+        return (f"This statement covers several properties, but its lines add up to ${lines_total:,.2f} and the total "
+                f"is ${r.total:,.2f}{f' (tax ${r.tax:,.2f})' if r.tax else ''}. Reply with the amount for each property.")
+
+    def logged_anywhere(self, country: str, ref: str) -> dict | None:
+        """This Slack file already logged on any of the country's expense boards (it may have been booked
+        to the month the bank paid it). For a per-property part (ref@property), other parts of the same
+        file don't count, but an entry logged before splitting existed (plain ref or ref#n) does."""
+        base = ref.split("@")[0].split("#")[0]
+        for board_id in self.boards.known(country):
+            items = self.items(board_id)
+            found = already_logged(items, ref) or file_logged(items, base, include_parts="@" not in ref)
+            if found:
+                return found
+        return None
+
     def log_receipt(self, r: Receipt, files: list[SlackFile], ref: str, posted: date,
                     poster: str, text: str, permalink: str, split: bool = False,
                     group: SplitGroup | None = None) -> str | None:
@@ -242,8 +284,7 @@ class Runner:
         if group:
             matched_by = f"property column on the statement (split into {group.count} lines)"
         elif not prop_id and len({li.property_id for li in r.line_items if li.property_id in self.props_by_id}) > 1:
-            prop_problem = ("This statement covers several properties, but I couldn't split it: every priced line needs "
-                            "a property and the lines need to add up to the total. Reply with the amount for each property.")
+            prop_problem = self.split_problem(r)
         prop = self.props_by_id.get(prop_id or "")
         # Country when there's no property: Claude's reading, else the receipt's currency.
         country_hint = r.country or {"CAD": "Canada", "USD": "USA"}.get(r.currency or "")
@@ -307,6 +348,8 @@ class Runner:
 
         month_label = f"{date.fromisoformat(month + '-01'):%B %Y}"
         board_id = self.boards.board_for(country, month)
+        if not board_id and self.logged_anywhere(country, ref):
+            return None  # logged on an earlier run (e.g. booked to the month the bank paid it)
         if not board_id:
             if moved:
                 raise Problem(f"You said this was paid in {month_label}, but there's no {country} expense board for that month "
@@ -324,6 +367,9 @@ class Runner:
         own_board = self.boards.board_for(country, when.strftime("%Y-%m")) if bank_moved else None
         if split:
             done, ref = split_logged(items, ref, amount)
+        elif group:
+            # A per-property part. Also counts as done if this file was logged before in another shape.
+            done = self.logged_anywhere(country, ref)
         else:
             done = already_logged(items, ref) or (own_board and already_logged(self.items(own_board), ref))
         if done:
@@ -365,7 +411,7 @@ class Runner:
 
         match = find_statement_match(items, amount, when, account, any_date=moved or bank_moved)
         if not match and not r.not_duplicate:
-            dup = find_duplicate(items, amount, when, prop["name"] if prop else None)
+            dup = find_duplicate(items, amount, when, prop["name"] if prop else None, ref.split(":")[1])
             if dup:
                 raise Problem(f"This looks like the same bill already logged from another post ({when:%b %d}, ${r.total:,.2f}): "
                               f"{item_url(board_id, dup['id'])}\nIf it's a separate charge, reply \"not a duplicate\" and I'll log it.")

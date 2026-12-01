@@ -64,6 +64,16 @@ class BoardManager:
             self._found[key] = board_id
         return board_id
 
+    def known(self, country: str) -> list[int]:
+        """Every expense board the country has: configured ones plus monthly boards in its expenses folder."""
+        cfg = BOARDS[country]
+        if country not in self._workspace_boards:
+            self._workspace_boards[country] = self.monday.workspace_boards(cfg["workspace_id"])
+        ids = [int(i) for i in cfg.get("existing_boards", {}).values()]
+        ids += [int(b["id"]) for b in self._workspace_boards[country]
+                if str(b.get("board_folder_id")) == str(cfg["expenses_folder_id"])]
+        return list(dict.fromkeys(ids))
+
     def ensure_upcoming(self, today: date | None = None) -> None:
         """This month's boards always; next month's from the 25th."""
         today = today or toronto_today()
