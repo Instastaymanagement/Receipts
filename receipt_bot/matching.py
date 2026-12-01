@@ -225,3 +225,49 @@ def find_refund_original(purchases: list[dict], credit: dict, max_days: int) -> 
         return None
     exact = [p for p in cands if abs(p["amount"] - credit["amount"]) <= 0.01]
     return max(exact or cands, key=lambda p: p["date"])
+
+
+def split_by_property(lines: list[tuple[str | None, float | None]], valid_ids, total: float,
+                      tax: float | None) -> list[tuple[str, float, float, list[int]]] | None:
+    """Split one receipt into one part per property when its lines are each assigned to a property
+    (e.g. a garbage-collection statement for 5 properties).
+
+    lines: (property_id, price before tax) per receipt line.
+    Returns [(property_id, amount incl. tax, tax, line indexes)] in first-seen order, or None when the
+    lines don't cover at least two listed properties, a priced line has no property, or the line
+    prices don't add up to the total (before or after tax). Tax is shared out by line value and the
+    rounding left over goes on the last part, so the parts always add up to the total.
+    """
+    priced = [(i, pid, price) for i, (pid, price) in enumerate(lines) if price]
+    if not priced or any(pid not in valid_ids for _, pid, _ in priced):
+        return None
+    order: list[str] = []
+    sums: dict[str, float] = {}
+    idx: dict[str, list[int]] = {}
+    for i, pid, price in priced:
+        if pid not in sums:
+            order.append(pid)
+            sums[pid], idx[pid] = 0.0, []
+        sums[pid] += price
+        idx[pid].append(i)
+    if len(order) < 2:
+        return None
+    subtotal = sum(sums.values())
+    tax = tax or 0.0
+    if abs(subtotal - (total - tax)) <= 0.02:
+        pre_tax_lines = True
+    elif abs(subtotal - total) <= 0.02:
+        pre_tax_lines = False  # line prices already include tax
+    else:
+        return None
+    parts, amount_left, tax_left = [], round(total, 2), round(tax, 2)
+    for n, pid in enumerate(order):
+        if n == len(order) - 1:
+            amount, part_tax = amount_left, tax_left
+        else:
+            share = sums[pid] / subtotal
+            part_tax = round(tax * share, 2)
+            amount = round(sums[pid] + part_tax, 2) if pre_tax_lines else round(sums[pid], 2)
+            amount_left, tax_left = round(amount_left - amount, 2), round(tax_left - part_tax, 2)
+        parts.append((pid, amount, part_tax, idx[pid]))
+    return parts

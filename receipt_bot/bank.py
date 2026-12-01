@@ -223,8 +223,10 @@ class BankStatements:
                 note = (f"Refund: {vendor} (board {expense_board}, item {item_id}) — matched {today:%Y-%m-%d} by the receipt bot; "
                         f"refunds the purchase on bank item {match.original['id']} ({match.original['date']:%b %d}, "
                         f"${match.original['amount']:,.2f}), which is already matched")
+            # Keep earlier notes: a statement split by property claims the same line once per part.
+            r["notes"] = (r["notes"] + "\n" + note).strip()
             self.monday.update_item(r["board_id"], r["id"], {
                 cfg["reconciliation"]: {"label": "Matched"},
-                cfg["notes"]: {"text": (r["notes"] + "\n" + note).strip()},
+                cfg["notes"]: {"text": r["notes"]},
             })
             r["reconciliation"] = "Matched"
