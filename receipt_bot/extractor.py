@@ -17,6 +17,7 @@ class LineItem(BaseModel):
     name: str = Field(description="Item as a person would describe it, e.g. 'Washable hallway runner rug 2x8 ft'. Expand cryptic receipt abbreviations where you can.")
     quantity: float | None = Field(description="Quantity, or null if not shown.")
     price: float | None = Field(description="Line total for this item before tax (quantity x unit price, after any line discount), or null if not shown.")
+    property_id: str | None = Field(default=None, description="Property this line is for, matched to the list, when the receipt itself assigns lines to properties (e.g. a 'Property' column on a contractor or payment statement covering several properties). Null otherwise.")
 
 
 class Receipt(BaseModel):
@@ -63,7 +64,8 @@ Rules:
   3. receipt_address / address_property_id: the address where the goods/service went (Amazon "Ship to", utility "Service address", contractor job site, delivery address). Compare with each property's addresses: street number + street name is enough; ignore formatting, St/Street, Rd/Road, missing postal codes. Never use the store's or vendor's own address. Many deliveries go to a team member's home, so an address that isn't in the list is normal: leave address_property_id null.
   "Other names" in the property list include the team's own nicknames; a nickname listed for exactly one property is a definite match even if another property has a similar name.
   Units matter when several properties share a street address or name (e.g. Upstairs/Downstairs, Unit 1/2): only pick one if the evidence says which unit; otherwise leave that source null and say so in `problem`.
-- If the message says it's for the company, office, overhead or multiple properties, set is_overhead true, property_id null, and set country from context (USD/US address -> USA, CAD/Canadian address -> Canada) or null.
+- Statements covering several properties (a contractor invoice or payment statement with a property per line, e.g. garbage collection or cleaning for 5 properties): set line_items[].property_id on every line from that line's property, matching street names generously (e.g. "Commissioners Rd" -> 1494 Commissioners Rd). Leave the three receipt-level property sources null and don't report a missing property in `problem`; code splits the receipt into one entry per property. Don't set is_overhead for these.
+- If the message says it's for the company, office, overhead or multiple properties (and the receipt doesn't assign its lines to properties), set is_overhead true, property_id null, and set country from context (USD/US address -> USA, CAD/Canadian address -> Canada) or null.
 - Donations (mosques, charities, sponsorships, fundraisers) are company charity, never a property cost: set is_overhead true, all property ids null, category "Donations", and country from the currency/address (CAD or a Canadian charity -> Canada). Don't report a missing property for them.
 - `problem` is for things the team must fix or check. Don't use it to report that a shipping address isn't a listed property (that's normal); only mention property matching there when a unit is ambiguous or the sources contradict each other.
 - Account: only choose from the account list for the property's country. Match on what the message says (e.g. "amex 1007", "BMO", "cash") or the card's last 4 digits; a card listed under "Other card numbers" belongs to the account it maps to. Otherwise null; don't guess.

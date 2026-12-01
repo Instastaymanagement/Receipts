@@ -14,7 +14,10 @@ from .config import (
 from .bank import BankStatements
 from .boards import BoardManager
 from .extractor import IMAGE_TYPES, MAX_IMAGE_BYTES, Extractor, Receipt
-from .matching import already_logged, booking_month, split_logged, find_duplicate, find_statement_match, resolve_account, resolve_property
+from .matching import (
+    already_logged, booking_month, split_by_property, split_logged, find_duplicate, find_statement_match,
+    resolve_account, resolve_property,
+)
 from .monday_api import Monday
 from .schedule import should_run
 from .slack_api import Slack
@@ -42,6 +45,16 @@ class SlackFile:
     original: bytes          # what gets uploaded to monday
     for_claude: bytes | None  # what Claude reads (a JPEG preview for HEIC etc.)
     claude_mimetype: str | None
+
+
+@dataclass
+class SplitGroup:
+    """One receipt split into one entry per property. The bank paid the whole total in one go, so the
+    bank line is looked up once for the total and shared by every part."""
+    total: float
+    count: int
+    searched: bool = False
+    bank: object = None
 
 
 class Problem(Exception):
@@ -158,12 +171,23 @@ class Runner:
             # Map Claude's indexes (into the readable list) back to the post's files.
             indexes = [[readable[i][0] for i in r.file_indexes if 0 <= i < len(readable)] or [i for i, _ in readable]
                        for r in extraction.receipts]
-            refs = [f"slack:{ts}:{'-'.join(map(str, idx))}" for idx in indexes]
-            for receipt, idx, ref in zip(extraction.receipts, indexes, refs):
+            entries = []
+            for receipt, idx in zip(extraction.receipts, indexes):
+                ref = f"slack:{ts}:{'-'.join(map(str, idx))}"
+                parts = self.split_parts(receipt)
+                if parts:
+                    group = SplitGroup(receipt.total, len(parts))
+                    # Own ref per property, so each part is logged once however often the post is re-read.
+                    entries += [(part, idx, f"{ref}@{part.message_property_id}", group) for part in parts]
+                else:
+                    entries.append((receipt, idx, ref, None))
+            refs = [ref for _, _, ref, _ in entries]
+            for receipt, idx, ref, group in entries:
                 try:
                     # split: one file entered as several lines (e.g. a bill shared by two properties).
                     lines.append(self.log_receipt(receipt, [files[i] for i in idx], ref,
-                                                  posted.date(), poster, text, permalink, split=refs.count(ref) > 1))
+                                                  posted.date(), poster, text, permalink, split=refs.count(ref) > 1,
+                                                  group=group))
                 except Problem as p:
                     problems.append(f"*{receipt.vendor or 'Receipt'}*: {p}")
 
@@ -186,14 +210,40 @@ class Runner:
             if warned:
                 self.slack.unreact(self.channel, ts, WARN_REACTION)
 
+    def split_parts(self, r: Receipt) -> list[Receipt] | None:
+        """A statement whose lines are each for a property (e.g. garbage collection for 5 properties),
+        as one Receipt per property, or None. Only when the post doesn't name a single property."""
+        if not r.readable or r.total is None or r.is_refund or r.is_fuel or r.category == "Donations":
+            return None
+        if r.message_property_id in self.props_by_id:
+            return None
+        split = split_by_property([(li.property_id, li.price) for li in r.line_items],
+                                  self.props_by_id, r.total, r.tax)
+        if not split or len({self.props_by_id[pid]["country"] for pid, *_ in split}) != 1:
+            return None
+        names = ", ".join(self.props_by_id[pid]["name"] for pid, *_ in split)
+        return [r.model_copy(update={
+            "message_property_id": pid, "label_property_id": None, "address_property_id": None,
+            "label_text": None, "receipt_address": None, "is_overhead": False,
+            "total": amount, "tax": part_tax if r.tax is not None else None,
+            "line_items": [r.line_items[i] for i in line_idx],
+            "description": f"{r.description} ({self.props_by_id[pid]['name']} share of a ${r.total:,.2f} statement covering {names})",
+        }) for pid, amount, part_tax, line_idx in split]
+
     def log_receipt(self, r: Receipt, files: list[SlackFile], ref: str, posted: date,
-                    poster: str, text: str, permalink: str, split: bool = False) -> str | None:
+                    poster: str, text: str, permalink: str, split: bool = False,
+                    group: SplitGroup | None = None) -> str | None:
         if not r.readable or r.total is None:
             raise Problem(r.problem or "I couldn't read the total on this receipt. Please post a clearer photo.")
 
         prop_id, matched_by, prop_problem, prop_note = resolve_property(
             self.props_by_id, r.message_property_id, r.label_property_id, r.address_property_id,
             r.label_text, r.receipt_address)
+        if group:
+            matched_by = f"property column on the statement (split into {group.count} lines)"
+        elif not prop_id and len({li.property_id for li in r.line_items if li.property_id in self.props_by_id}) > 1:
+            prop_problem = ("This statement covers several properties, but I couldn't split it: every priced line needs "
+                            "a property and the lines need to add up to the total. Reply with the amount for each property.")
         prop = self.props_by_id.get(prop_id or "")
         # Country when there's no property: Claude's reading, else the receipt's currency.
         country_hint = r.country or {"CAD": "Canada", "USD": "USA"}.get(r.currency or "")
@@ -239,8 +289,13 @@ class Runner:
                 if r.is_refund:
                     # The refund's credit line, matched only when the purchase it refunds is already matched.
                     bank = self.bank.find_refund(country, r.total, when, account)
+                elif group and group.searched:
+                    bank = group.bank  # the whole statement's bank line, found for an earlier part
                 else:
-                    bank = self.bank.find(country, r.total, when, account, month if moved else None)
+                    bank = self.bank.find(country, group.total if group else r.total, when, account,
+                                          month if moved else None)
+                    if group:
+                        group.searched, group.bank = True, bank
             except Exception:
                 print(f"Couldn't check the bank statements for {ref}:", file=sys.stderr)
                 traceback.print_exc()

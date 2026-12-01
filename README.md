@@ -26,6 +26,7 @@ Post the receipt photo or PDF in the channel, ideally with the property name in 
 - To re-check ⚠️ posts without replying to each one, run the workflow manually with **Retry ⚠️ posts** ticked.
 - **Nicknames:** add the team's own names for a property (e.g. "Princess" = 948 Princess) to `property_aliases.json`. The bot then treats them as a definite match.
 - Several photos of the same receipt in one post are fine. So are several different receipts in one post.
+- **Statements covering several properties** (e.g. a garbage-collection or cleaning statement with a property on each line): if the post doesn't name one property, the bot logs one expense line per property, with that property's amount (tax shared by line value). They share one bank match for the statement's total. If the lines don't add up to the total or a line has no property, it asks in Slack instead.
 - For costs that aren't tied to one property, write `Property: Overhead USA` or `Property: Overhead Canada`.
 - **Donations** (mosques, charities, sponsorships) are logged as company charity: category *Donations*, no property. No need to name one. If the receipt doesn't show the currency, the bot asks whether it's Canada or USA.
 - **Refunds** (Amazon returns, credit notes) are logged as negative amounts, so they reduce the month's expenses, and get Review Status *Needs Review* so someone checks them. If the refund's credit is on the bank statement and the purchase it refunds (same store, same account, within 90 days) is already *Matched*, the credit line is marked *Matched* too.

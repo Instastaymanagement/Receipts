@@ -1,6 +1,6 @@
 from datetime import date
 
-from receipt_bot.matching import already_logged, find_statement_match, resolve_account
+from receipt_bot.matching import already_logged, find_statement_match, resolve_account, split_by_property
 
 
 def item(id, amount, when, account="", receipt="Missing", ref="", notes=""):
@@ -135,3 +135,32 @@ def test_split_found_through_notes_when_attached_to_statement_line():
     items = [item("a", "62.15", "2026-10-10", ref="AMEX-123", notes="From Slack (slack:9.9:0) by Ivy")]
     assert split_logged(items, "slack:9.9:0", 62.15)[0]["id"] == "a"
     assert split_logged(items, "slack:9.9:0", 50.85) == (None, "slack:9.9:0#1")
+
+
+def test_split_by_property_garbage_statement():
+    # Mike's garbage-collection statement: 5 properties, $325 total, no tax.
+    ids = {"princess", "evans", "spruce", "crabtree", "commissioners"}
+    lines = [("princess", 45.0), ("evans", 45.0), ("spruce", 45.0), ("crabtree", 45.0), ("commissioners", 145.0)]
+    parts = split_by_property(lines, ids, 325.0, 0.0)
+    assert [(p, a) for p, a, _, _ in parts] == [
+        ("princess", 45.0), ("evans", 45.0), ("spruce", 45.0), ("crabtree", 45.0), ("commissioners", 145.0)]
+    assert sum(a for _, a, _, _ in parts) == 325.0
+
+
+def test_split_by_property_groups_lines_and_shares_tax():
+    ids = {"a", "b"}
+    # Two cleanings at A, one at B, pre-tax lines, 13% HST on the total.
+    parts = split_by_property([("a", 80.0), ("b", 130.0), ("a", 80.0)], ids, 327.70, 37.70)
+    assert parts[0][0] == "a" and parts[0][3] == [0, 2]
+    assert round(sum(a for _, a, _, _ in parts), 2) == 327.70
+    assert round(sum(t for _, _, t, _ in parts), 2) == 37.70
+    assert parts[0][1] == 180.80 and parts[0][2] == 20.80
+
+
+def test_split_by_property_refuses_when_unclear():
+    ids = {"a", "b"}
+    assert split_by_property([("a", 10.0), ("a", 5.0)], ids, 15.0, 0) is None          # one property only
+    assert split_by_property([("a", 10.0), (None, 5.0)], ids, 15.0, 0) is None         # a line has no property
+    assert split_by_property([("a", 10.0), ("x", 5.0)], ids, 15.0, 0) is None          # unlisted property
+    assert split_by_property([("a", 10.0), ("b", 5.0)], ids, 20.0, 0) is None          # doesn't add up
+    assert split_by_property([("a", 10.0), ("b", 5.0), ("b", None)], ids, 15.0, 0)     # unpriced line ignored
