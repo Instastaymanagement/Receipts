@@ -70,6 +70,8 @@ def test_helpers():
     assert account_last4s("Canada", "BMO Chequing 9640") == {"9640"}
     assert account_last4s("Canada", "Cash") == set()
     assert account_last4s("USA", "Mercury") == {"2611", "8864", "3334", "0000"}
+    assert account_last4s("USA", "Amex 1002") == {"1002"}  # US Amex/Chase are synced since Oct 2026
+    assert account_last4s("USA", "Cash") == set()
 
 
 class FakeMonday:

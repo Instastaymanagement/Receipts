@@ -58,7 +58,7 @@ Post the receipt photo or PDF in the channel, ideally with the property name in 
 - the Notes say which bank line paid it, and
 - the bank line is set to *Matched* with a link to the expense (lines still *Pending* are left for the daily reconciliation).
 
-Accounts the bank sync doesn't cover (Amex 1007, Chase, Cash, Falis) aren't checked. `BANK_ACCOUNTS` in `config.py` maps each synced account to its Account label.
+Accounts the bank sync doesn't cover (Cash, Falis, and Amex 1007 on Canada receipts) aren't checked. `BANK_ACCOUNTS` in `config.py` maps each synced account to its Account label.
 
 **Matching statement lines:** if the board already has a line with the same amount, a date within ±3 days, a matching (or blank) account, and no receipt yet, the bot attaches the receipt to that line instead of creating a duplicate.
 
