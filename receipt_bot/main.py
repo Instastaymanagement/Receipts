@@ -272,9 +272,22 @@ class Runner:
                 return found
         return None
 
+    def logged_whole(self, ref: str) -> dict | None:
+        """This file logged as a whole entry (plain ref or old-style #n lines) on any expense board.
+        Per-property parts (ref@property) don't count: a statement only partly logged still needs attention."""
+        base = ref.split("#")[0]
+        for country in COUNTRIES:
+            for board_id in self.boards.known(country):
+                found = file_logged(self.items(board_id), base, include_parts=False)
+                if found:
+                    return found
+        return None
+
     def log_receipt(self, r: Receipt, files: list[SlackFile], ref: str, posted: date,
                     poster: str, text: str, permalink: str, split: bool = False,
                     group: SplitGroup | None = None) -> str | None:
+        if not split and not group and self.logged_whole(ref):
+            return None  # logged on an earlier run; don't re-raise problems the first run already got past
         if not r.readable or r.total is None:
             raise Problem(r.problem or "I couldn't read the total on this receipt. Please post a clearer photo.")
 
