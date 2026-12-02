@@ -1,6 +1,15 @@
 {
   "_comment": "Team nicknames for properties, used in posts, file names and POs. Key = property name exactly as in Properties Master. A nickname here is treated as a definite match.",
-  "USA": {},
+  "USA": {
+    "2705 Tysons": [
+      "2701 Vita",
+      "2701 Tysons",
+      "2705 Vita"
+    ],
+    "2501 Tysons": [
+      "2501 Vita"
+    ]
+  },
   "Canada": {
     "948 Princess": [
       "Princess"
@@ -13,7 +22,25 @@
     ],
     "306 Spruce Main": [
       "Spruce 306",
-      "306 Spruce"
+      "306 Spruce",
+      "Spruce Main",
+      "Spruce Lower",
+      "Lower 306"
+    ],
+    "306 Spruce Upstairs": [
+      "Spruce Up",
+      "Spruce Upper",
+      "Spruce Upstairs",
+      "Upper 306",
+      "Spruce 306 Up"
+    ],
+    "Ipperwash": [
+      "Grand Bend"
+    ],
+    "46 Cortland (St. Thomas)": [
+      "St. Thomas",
+      "St Thomas",
+      "Cortland"
     ]
   }
 }
