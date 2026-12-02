@@ -318,6 +318,15 @@ class Runner:
             by_card = [c for c in COUNTRIES if resolve_account(c, r.account, r.card_last4)]
             by_text = [c for c, rx in COUNTRY_TEXT.items() if rx.search(text)]
             country_hint = (by_card if len(by_card) == 1 else by_text if len(by_text) == 1 else [None])[0]
+        if not country_hint and not prop_id and r.receipt_date:
+            # Last resort: the country whose bank statements show this charge (and only one does).
+            try:
+                paid = date.fromisoformat(r.receipt_date)
+                by_bank = [c for c in COUNTRIES if self.bank.find(c, r.total, paid, None)]
+            except ValueError:
+                by_bank = []
+            if len(by_bank) == 1:
+                country_hint = by_bank[0]
         overhead = r.is_overhead or (not prop_id and not group and bool(OVERHEAD_TEXT.search(text)))
         if r.category == "Donations":
             # Donations are company charity: no property, whatever the post or receipt says.
