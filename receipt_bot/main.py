@@ -31,6 +31,9 @@ RETRY_WARNINGS = os.environ.get("RETRY_WARNINGS", "").lower() in ("1", "true", "
 # Receipts already on Monday are skipped, so only missing ones get added.
 RECHECK = {t.strip() for t in os.environ.get("RECHECK_POSTS", "").split(",") if t.strip()}
 # A thread reply that just says to skip the post: nothing gets logged and the post is closed.
+# The post or a reply says it's a company cost, not a property's ("Instastay company expense", "overhead").
+OVERHEAD_TEXT = re.compile(r"\b(company|business|office|corporate)\s+(expense|cost|purchase)\b|\boverhead\b|\bnot (for )?a property\b", re.I)
+COUNTRY_TEXT = {"USA": re.compile(r"\b(USA|U\.S\.A?|United States)\b"), "Canada": re.compile(r"\b(Canada|Canadian)\b", re.I)}
 SKIP_REPLY = re.compile(r"^\s*(skip|ignore|don'?t log( this| it)?|do not log( this| it)?|not an expense)[.!]?\s*$", re.I)
 
 
@@ -308,8 +311,14 @@ class Runner:
         elif not prop_id and len({li.property_id for li in r.line_items if li.property_id in self.props_by_id}) > 1:
             prop_problem = self.split_problem(r)
         prop = self.props_by_id.get(prop_id or "")
-        # Country when there's no property: Claude's reading, else the receipt's currency.
+        # Country when there's no property: Claude's reading, the receipt's currency, the card it was paid
+        # with, or the post/thread naming the country.
         country_hint = r.country or {"CAD": "Canada", "USD": "USA"}.get(r.currency or "")
+        if not country_hint:
+            by_card = [c for c in COUNTRIES if resolve_account(c, r.account, r.card_last4)]
+            by_text = [c for c, rx in COUNTRY_TEXT.items() if rx.search(text)]
+            country_hint = (by_card if len(by_card) == 1 else by_text if len(by_text) == 1 else [None])[0]
+        overhead = r.is_overhead or (not prop_id and not group and bool(OVERHEAD_TEXT.search(text)))
         if r.category == "Donations":
             # Donations are company charity: no property, whatever the post or receipt says.
             if not country_hint:
@@ -322,8 +331,10 @@ class Runner:
             prop, country, matched_by = None, country_hint, "fuel (InstaStay company expense, no property)"
         elif prop:
             country = prop["country"]
-        elif r.is_overhead and country_hint:
-            country, matched_by = country_hint, "Slack post"
+        elif overhead and country_hint:
+            country, matched_by = country_hint, "Slack post (company expense)"
+        elif overhead:
+            raise Problem("Got it, a company expense. Is it for Canada or the USA? Reply with the country and I'll log it.")
         else:
             raise Problem(prop_problem)
         # Refunds are logged as negative amounts, so they reduce the month's expenses.

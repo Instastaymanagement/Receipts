@@ -200,3 +200,14 @@ def test_skip_reply():
         assert SKIP_REPLY.match(t), t
     for t in ["skip the second one, log the first", "Company expense"]:
         assert not SKIP_REPLY.match(t), t
+
+
+def test_overhead_and_country_text():
+    from receipt_bot.main import COUNTRY_TEXT, OVERHEAD_TEXT
+    for t in ["Instastay Company expense", "company cost", "Overhead", "business expense"]:
+        assert OVERHEAD_TEXT.search(t), t
+    for t in ["for 306 Spruce", "Company: Home Depot"]:
+        assert not OVERHEAD_TEXT.search(t), t
+    assert COUNTRY_TEXT["USA"].search("Bill to Instastay USA")
+    assert COUNTRY_TEXT["Canada"].search("canada company expense")
+    assert not COUNTRY_TEXT["USA"].search("Instastay Company expense")
