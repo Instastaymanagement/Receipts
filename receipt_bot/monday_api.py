@@ -194,11 +194,11 @@ class Monday:
             {"board": board_id, "item": item_id, "cols": json.dumps(column_values)},
         )
 
-    def upload_file(self, item_id: str, filename: str, content: bytes, mimetype: str) -> None:
+    def upload_file(self, item_id: str, filename: str, content: bytes, mimetype: str, column_id: str | None = None) -> None:
         if self.dry_run:
             print(f"[dry-run] upload {filename} ({len(content)} bytes) to item {item_id}")
             return
-        query = f'mutation ($file: File!) {{ add_file_to_column(item_id: {int(item_id)}, column_id: "{COL["receipt"]}", file: $file) {{ id }} }}'
+        query = f'mutation ($file: File!) {{ add_file_to_column(item_id: {int(item_id)}, column_id: "{column_id or COL["receipt"]}", file: $file) {{ id }} }}'
         resp = requests.post(
             FILE_API,
             headers={"Authorization": self.token},

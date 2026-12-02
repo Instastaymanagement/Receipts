@@ -12,7 +12,7 @@ from .config import (
     MONDAY_ACCOUNT_URL, TIMEZONE, WARN_REACTION, env,
 )
 from .bank import BankStatements
-from .boards import BoardManager
+from .boards import BoardManager, next_month
 import re
 
 from .extractor import IMAGE_TYPES, MAX_IMAGE_BYTES, TEXT_TYPES, Extractor, Receipt
@@ -34,7 +34,7 @@ RECHECK = {t.strip() for t in os.environ.get("RECHECK_POSTS", "").split(",") if 
 # The post or a reply says it's a company cost, not a property's ("Instastay company expense", "overhead").
 OVERHEAD_TEXT = re.compile(r"\b(company|business|office|corporate)\s+(expense|cost|purchase)\b|\boverhead\b|\bnot (for )?a property\b", re.I)
 COUNTRY_TEXT = {"USA": re.compile(r"\b(USA|U\.S\.A?|United States)\b"), "Canada": re.compile(r"\b(Canada|Canadian)\b", re.I)}
-SKIP_REPLY = re.compile(r"^\s*(skip|ignore|don'?t log( this| it)?|do not log( this| it)?|not an expense)[.!]?\s*$", re.I)
+SKIP_REPLY = re.compile(r"^\s*(skip|ignore|don'?t log( this| it)?|do not log( this| it)?|not an expense|personal( expense| purchase)?)[.!]?\s*$", re.I)
 
 
 @dataclass
@@ -64,12 +64,42 @@ class SplitGroup:
     bank: object = None
 
 
+class Duplicate(Exception):
+    """The receipt is already on a board from another post: nothing to log, nothing for anyone to fix."""
+
+
 class Problem(Exception):
     """Something the poster needs to fix. Shown in the Slack thread."""
 
 
+def _amount_value(text: str) -> float | None:
+    try:
+        return float(str(text).replace(",", "").replace("$", ""))
+    except ValueError:
+        return None
+
+
+def _date_value(text: str) -> date | None:
+    try:
+        return date.fromisoformat(str(text)[:10])
+    except ValueError:
+        return None
+
+
 def _amount_text(item: dict) -> str:
     return item["cols"].get(COL["amount"], {}).get("text", "") or ""
+
+
+def slack_plain(text: str) -> str:
+    """Slack's stored message text without link markup (<url|label> -> label, <url> -> url) or entities."""
+    text = re.sub(r"<([^<>|]+)\|([^<>]+)>", r"\2", text or "")
+    text = re.sub(r"<([^<>]+)>", r"\1", text)
+    return text.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
+
+
+def problem_body(problem: str) -> str:
+    """A problem without its '*Vendor*: ' prefix (Claude names the vendor slightly differently each read)."""
+    return slack_plain(re.sub(r"^\*[^*]*\*:\s*", "", problem))
 
 
 def item_url(board_id: int, item_id: str) -> str:
@@ -163,7 +193,8 @@ class Runner:
                 text, has_new_reply, last_bot_text, human = thread_text(self.slack, self.channel, msg)
                 if warned and not has_new_reply and not RETRY_WARNINGS:
                     continue  # waiting for someone to reply with the fix
-                if human and SKIP_REPLY.match(human[-1].get("text", "")):
+                last_word = human[-1].get("text", "") if human else msg.get("text", "")
+                if SKIP_REPLY.match(last_word):
                     self.slack.reply(self.channel, msg["ts"], ":white_check_mark: Skipped as asked; nothing logged from this post.")
                     self.slack.react(self.channel, msg["ts"], DONE_REACTION)
                     if warned:
@@ -185,7 +216,7 @@ class Runner:
         files = load_files(self.slack, msg, human)
         readable = [(i, f) for i, f in enumerate(files) if f.for_claude]
 
-        lines, problems = [], []
+        lines, problems, dups = [], [], []
         if not readable:
             problems.append("I couldn't open the attachment. Please post a photo (JPG/PNG) or a PDF of the receipt.")
         else:
@@ -216,14 +247,22 @@ class Runner:
                     lines.append(self.log_receipt(receipt, [files[i] for i in idx], ref,
                                                   posted.date(), poster, text, permalink, split=refs.count(ref) > 1,
                                                   group=group))
+                except Duplicate as d:
+                    dups.append(f"*{receipt.vendor or 'Receipt'}* ({d})")
                 except Problem as p:
                     problems.append(f"*{receipt.vendor or 'Receipt'}*: {p}")
 
         lines = [line for line in lines if line]  # None = logged on an earlier run
         problems = list(dict.fromkeys(problems))  # split parts can hit the same problem
+        logged = bool(lines)
+        if dups:
+            # Already on a board from another post (e.g. the same receipt posted twice): say where, don't nag.
+            lines.append(":white_check_mark: Already logged from another post, so not added again: " + "; ".join(dups)
+                         + "\nIf one of these is a separate charge, reply \"not a duplicate\".")
         if problems:
             self.stats.needs_attention += 1
-            if warned and not has_new_reply and not lines and all(p in last_bot_text for p in problems):
+            told = slack_plain(last_bot_text)
+            if warned and not has_new_reply and not logged and all(problem_body(p) in told for p in problems):
                 print(f"Still needs attention, already told the thread: {ts}")
                 return  # retry run with nothing new: don't repeat the same warning
             reply = "\n".join(lines + [f":warning: {p}" for p in problems])
@@ -261,6 +300,9 @@ class Runner:
 
     def split_problem(self, r: Receipt) -> str:
         """Why a statement covering several properties couldn't be split, in words the poster can act on."""
+        print(f"Split failed for {r.vendor} (total {r.total}, tax {r.tax}): "
+              + "; ".join(f"{li.name[:50]} = {li.price} [{self.props_by_id.get(li.property_id or '', {}).get('name', li.property_id)}]"
+                          for li in r.line_items))
         unmatched = [li.name for li in r.line_items if li.price and li.property_id not in self.props_by_id]
         if unmatched:
             shown = "; ".join(f"'{n[:60]}'" for n in unmatched[:5]) + (" ..." if len(unmatched) > 5 else "")
@@ -294,6 +336,42 @@ class Runner:
                 if found and abs(abs(float(_amount_text(found).replace(",", "") or 0)) - abs(total)) <= 0.02:
                     return found
         return None
+
+    def attach_to_archive(self, country: str, month: str, when: date, amount: float,
+                          files: list[SlackFile], r: Receipt) -> str | None:
+        """Attach the receipt to its charge on the archive board for a month before first_month: the row with
+        the same amount dated within a few days of the receipt that has no receipt yet. None if there's no
+        archive board or no single matching row."""
+        cols = BOARDS["archive_columns"]
+        candidates = []
+        for m in dict.fromkeys([month, next_month(month)]):
+            board_id = BOARDS[country].get("archive_boards", {}).get(m)
+            if not board_id:
+                continue
+            if board_id not in self.board_items:
+                self.board_items[board_id] = self.monday.board_items(board_id, list(cols.values()))
+            for row in self.board_items[board_id]:
+                c = row["cols"]
+                row_amount = _amount_value(c.get(cols["amount"], {}).get("text", ""))
+                row_date = _date_value(c.get(cols["date"], {}).get("text", ""))
+                if row_amount is None or row_date is None or abs(abs(row_amount) - abs(amount)) > 0.01:
+                    continue
+                if not -3 <= (row_date - when).days <= 10 or c.get(cols["receipt_status"], {}).get("text") == "Uploaded":
+                    continue
+                candidates.append((abs((row_date - when).days), board_id, row, row_date))
+        if not candidates:
+            return None
+        candidates.sort(key=lambda x: x[0])
+        if len(candidates) > 1 and candidates[0][0] == candidates[1][0]:
+            return None  # two equally good rows: let a person pick
+        _, board_id, row, row_date = candidates[0]
+        for f in files:
+            self.monday.upload_file(row["id"], f.name, f.original, f.mimetype, cols["receipt"])
+        self.monday.update_item(board_id, row["id"], {cols["receipt_status"]: {"label": "Uploaded"}})
+        self.stats.logged[country] += 1
+        merchant = row["cols"].get(cols["merchant"], {}).get("text") or row.get("name")
+        return (f":white_check_mark: Attached to the {date.fromisoformat(month + '-01'):%B} archive board ({country}): "
+                f"{merchant} · ${abs(amount):,.2f} · {row_date:%b %d}\n{item_url(board_id, row['id'])}")
 
     def log_receipt(self, r: Receipt, files: list[SlackFile], ref: str, posted: date,
                     poster: str, text: str, permalink: str, split: bool = False,
@@ -392,6 +470,11 @@ class Runner:
         board_id = self.boards.board_for(country, month)
         if not board_id and self.logged_anywhere(country, ref):
             return None  # logged on an earlier run (e.g. booked to the month the bank paid it)
+        if not board_id and month < BOARDS["first_month"]:
+            # Before the monthly boards: the charge is already a row on the old archive board; attach the receipt.
+            archived = self.attach_to_archive(country, month, when, amount, files, r)
+            if archived:
+                return archived
         if not board_id:
             if moved:
                 raise Problem(f"You said this was paid in {month_label}, but there's no {country} expense board for that month "
@@ -468,8 +551,7 @@ class Runner:
                     dup_board = b_id
                     break
             if dup:
-                raise Problem(f"This looks like the same bill already logged from another post ({when:%b %d}, ${r.total:,.2f}): "
-                              f"{item_url(dup_board, dup['id'])}\nIf it's a separate charge, reply \"not a duplicate\" and I'll log it.")
+                raise Duplicate(f"{when:%b %d}, ${r.total:,.2f}: {item_url(dup_board, dup['id'])}")
         if match:
             cols = match["cols"]
             update = {

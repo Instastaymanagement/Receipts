@@ -1,5 +1,5 @@
 {
-  "_comment": "Monthly expense boards are created automatically by copying template_board, named 'Expenses YYYY-MM · Month' in the expenses folder. existing_boards lists boards made before that, which don't follow the naming.",
+  "_comment": "Monthly expense boards are created automatically by copying template_board, named 'Expenses YYYY-MM \u00b7 Month' in the expenses folder. existing_boards lists boards made before that, which don't follow the naming.",
   "first_month": "2026-10",
   "USA": {
     "properties_board": 18435507823,
@@ -9,6 +9,10 @@
     "existing_boards": {
       "2026-10": 18436315045,
       "2026-11": 18435986315
+    },
+    "archive_boards": {
+      "2026-08": 18435503155,
+      "2026-09": 18435503192
     }
   },
   "Canada": {
@@ -19,6 +23,18 @@
     "existing_boards": {
       "2026-10": 18436307194,
       "2026-11": 18435986309
+    },
+    "archive_boards": {
+      "2026-08": 18435477032,
+      "2026-09": 18435477057
     }
+  },
+  "_comment_archive": "Months before first_month live on the old archive boards (imported card/bank rows). A receipt for those months is attached to its matching row there instead of creating a new item.",
+  "archive_columns": {
+    "date": "date4",
+    "amount": "numeric_mkv93emw",
+    "merchant": "text_mkv9twmv",
+    "receipt": "file_mkv9cy38",
+    "receipt_status": "color_mkz35q1n"
   }
 }

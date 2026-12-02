@@ -196,7 +196,7 @@ def test_find_duplicate_ignores_same_post():
 
 def test_skip_reply():
     from receipt_bot.main import SKIP_REPLY
-    for t in ["Skip.", "skip", "Ignore", "don't log this", "Not an expense"]:
+    for t in ["Skip.", "skip", "Ignore", "don't log this", "Not an expense", "Personal "]:
         assert SKIP_REPLY.match(t), t
     for t in ["skip the second one, log the first", "Company expense"]:
         assert not SKIP_REPLY.match(t), t
@@ -211,3 +211,10 @@ def test_overhead_and_country_text():
     assert COUNTRY_TEXT["USA"].search("Bill to Instastay USA")
     assert COUNTRY_TEXT["Canada"].search("canada company expense")
     assert not COUNTRY_TEXT["USA"].search("Instastay Company expense")
+
+
+def test_slack_plain_and_problem_body():
+    from receipt_bot.main import problem_body, slack_plain
+    told = slack_plain("x <https://a.monday.com/boards/1/pulses/2> and <http://Amazon.ca|Amazon.ca> &amp; y")
+    assert "https://a.monday.com/boards/1/pulses/2" in told and "Amazon.ca & y" in told
+    assert problem_body("*Orphan Sponsorship (charity not named)*: Is this donation from Canada?") == "Is this donation from Canada?"
