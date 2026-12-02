@@ -72,6 +72,14 @@ class Problem(Exception):
     """Something the poster needs to fix. Shown in the Slack thread."""
 
 
+def same_merchant(vendor: str, merchant: str) -> bool:
+    """Loose match between the receipt's vendor and a card statement's merchant text ("Bud Shawson" vs
+    "BVD SHAWSON MISSISSAUGA", "Petro-Canada" vs "PETRO-CANADA 00409 LONDON"): a shared word of 4+ letters."""
+    words = lambda t: {w for w in re.findall(r"[a-z]{4,}", t.lower()) if w not in {"store", "inc", "ltd", "the", "canada", "online"}}
+    v, m = words(vendor), words(merchant)
+    return bool(v & m) or any(a in b or b in a for a in v for b in m if min(len(a), len(b)) >= 5)
+
+
 def _amount_value(text: str) -> float | None:
     try:
         return float(str(text).replace(",", "").replace("$", ""))
@@ -358,6 +366,8 @@ class Runner:
                     continue
                 if not -3 <= (row_date - when).days <= 10 or c.get(cols["receipt_status"], {}).get("text") == "Uploaded":
                     continue
+                if not same_merchant(r.vendor or "", (c.get(cols["merchant"], {}).get("text") or "") + " " + row.get("name", "")):
+                    continue  # same amount by coincidence (e.g. a different store, or the other country's card)
                 candidates.append((abs((row_date - when).days), board_id, row, row_date))
         if not candidates:
             return None
@@ -475,6 +485,10 @@ class Runner:
             archived = self.attach_to_archive(country, month, when, amount, files, r)
             if archived:
                 return archived
+        if not board_id and BOARDS[country].get("archive_boards", {}).get(month):
+            raise Problem(f"This is from {month_label}, before the monthly boards, and I couldn't find a {country} card or bank "
+                          f"charge for ${abs(amount):,.2f} around {when:%b %d} on the {date.fromisoformat(month + '-01'):%B} "
+                          f"archive board. Please attach the receipt to the right row there, or reply with the date it was charged.")
         if not board_id:
             if moved:
                 raise Problem(f"You said this was paid in {month_label}, but there's no {country} expense board for that month "
