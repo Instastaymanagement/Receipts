@@ -164,3 +164,50 @@ def test_split_by_property_refuses_when_unclear():
     assert split_by_property([("a", 10.0), ("x", 5.0)], ids, 15.0, 0) is None          # unlisted property
     assert split_by_property([("a", 10.0), ("b", 5.0)], ids, 20.0, 0) is None          # doesn't add up
     assert split_by_property([("a", 10.0), ("b", 5.0), ("b", None)], ids, 15.0, 0)     # unpriced line ignored
+
+
+def _item(ref, amount=10.0, when="2026-11-30", prop="", notes=""):
+    from receipt_bot.config import COL
+    return {"id": "1", "name": "x", "cols": {
+        COL["statement_ref"]: {"text": ref}, COL["amount"]: {"text": str(amount)},
+        COL["date"]: {"text": when}, COL["property"]: {"text": prop}, COL["notes"]: {"text": notes},
+        COL["receipt_status"]: {"text": "Uploaded"}}}
+
+
+def test_file_logged_matches_any_shape():
+    from receipt_bot.matching import file_logged
+    base = "slack:1793814015.1:0"
+    assert file_logged([_item(base + "#2")], base)
+    assert file_logged([_item(base + "@123")], base)
+    assert not file_logged([_item(base + "@123")], base, include_parts=False)
+    assert file_logged([_item(base + "#1")], base, include_parts=False)
+    assert file_logged([_item(base)], base)
+    assert file_logged([_item("other", notes=f"also ({base}@9)")], base)
+    assert not file_logged([_item("slack:1793814015.1:1")], base)
+
+
+def test_find_duplicate_ignores_same_post():
+    from datetime import date
+    from receipt_bot.matching import find_duplicate
+    items = [_item("slack:1794618510.5:0", 199.0, "2026-10-05")]
+    assert find_duplicate(items, 199.0, date(2026, 10, 5), None, "1794618510.5") is None
+    assert find_duplicate(items, 199.0, date(2026, 10, 5), None, "1799999999.0") is not None
+
+
+def test_skip_reply():
+    from receipt_bot.main import SKIP_REPLY
+    for t in ["Skip.", "skip", "Ignore", "don't log this", "Not an expense"]:
+        assert SKIP_REPLY.match(t), t
+    for t in ["skip the second one, log the first", "Company expense"]:
+        assert not SKIP_REPLY.match(t), t
+
+
+def test_overhead_and_country_text():
+    from receipt_bot.main import COUNTRY_TEXT, OVERHEAD_TEXT
+    for t in ["Instastay Company expense", "company cost", "Overhead", "business expense"]:
+        assert OVERHEAD_TEXT.search(t), t
+    for t in ["for 306 Spruce", "Company: Home Depot"]:
+        assert not OVERHEAD_TEXT.search(t), t
+    assert COUNTRY_TEXT["USA"].search("Bill to Instastay USA")
+    assert COUNTRY_TEXT["Canada"].search("canada company expense")
+    assert not COUNTRY_TEXT["USA"].search("Instastay Company expense")

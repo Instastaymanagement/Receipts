@@ -10,6 +10,8 @@ from pydantic import BaseModel, Field
 from .config import ACCOUNTS, CARD_ALIASES, CATEGORIES, CLAUDE_MODEL
 
 IMAGE_TYPES = {"image/jpeg", "image/png", "image/gif", "image/webp"}
+TEXT_TYPES = {"text/html", "text/plain"}  # saved web receipts (e.g. "receipt.html") are read as text
+MAX_TEXT_CHARS = 150_000
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 
 
@@ -21,7 +23,7 @@ class LineItem(BaseModel):
 
 
 class Receipt(BaseModel):
-    file_indexes: list[int] = Field(description="Which attached files (0-based) make up this receipt. Several pages of one receipt = one entry.")
+    file_indexes: list[int] = Field(description="Which attached files (0-based) make up this receipt. Several pages of one receipt = one entry. A file posted in a thread reply that shows the same purchase as an earlier file (e.g. a PDF or screenshot of a receipt first posted as a web page) is the same receipt: list both files in one entry, never two entries.")
     readable: bool = Field(description="False if the file is not a receipt/invoice or the total cannot be read.")
     problem: str | None = Field(description="If something is missing or unclear, a short note for the team. Otherwise null.")
     vendor: str = Field(description="Store or company name, e.g. 'Home Depot'.")
@@ -89,6 +91,9 @@ def file_block(content: bytes, mimetype: str) -> dict | None:
     data = base64.standard_b64encode(content).decode()
     if mimetype == "application/pdf":
         return {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": data}}
+    if mimetype in TEXT_TYPES:
+        text = content.decode("utf-8", errors="replace")[:MAX_TEXT_CHARS]
+        return {"type": "text", "text": f"(Receipt saved as {mimetype}; contents follow)\n{text}"}
     if mimetype in IMAGE_TYPES and len(content) <= MAX_IMAGE_BYTES:
         return {"type": "image", "source": {"type": "base64", "media_type": mimetype, "data": data}}
     return None

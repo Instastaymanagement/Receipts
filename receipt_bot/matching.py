@@ -42,6 +42,21 @@ def already_logged(items: list[dict], ref: str) -> dict | None:
     return None
 
 
+def file_logged(items: list[dict], base_ref: str, include_parts: bool = True) -> dict | None:
+    """An item already logged from this Slack file in any form: the plain ref, a split line
+    (base#1, base#2...) or a per-property part (base@<property id>). Used so a retry never logs a
+    file twice just because it now gets split differently."""
+    for item in items:
+        cols = item["cols"]
+        refs = {cols.get(COL["statement_ref"], {}).get("text", "")}
+        notes = cols.get(COL["notes"], {}).get("text", "")
+        refs |= {w.strip("()") for w in notes.split() if w.strip("()").startswith(base_ref)}
+        if any(r == base_ref or r.startswith(base_ref + "#") or (include_parts and r.startswith(base_ref + "@"))
+               for r in refs):
+            return item
+    return None
+
+
 def split_logged(items: list[dict], base_ref: str, total: float) -> tuple[dict | None, str]:
     """For one file entered as several lines (base_ref, base_ref#1, ...): the line already logged
     with this amount, else None and the first free ref. Matching on amount keeps it right whatever
@@ -80,11 +95,16 @@ def booking_month(receipt_date: date, paid_month: str | None) -> tuple[str, bool
     return own, False
 
 
-def find_duplicate(items: list[dict], total: float, when: date, property_name: str | None) -> dict | None:
+def find_duplicate(items: list[dict], total: float, when: date, property_name: str | None,
+                   post_ts: str | None = None) -> dict | None:
     """A receipt already logged from another Slack post for the same amount, date and property
-    (e.g. the same bill posted twice)."""
+    (e.g. the same bill posted twice). Items from the same post (post_ts) don't count: two invoices
+    for the same amount in one post are two charges, and a post's own earlier entries are handled by
+    file_logged."""
     for item in items:
         cols = item["cols"]
+        if post_ts and cols.get(COL["statement_ref"], {}).get("text", "").startswith(f"slack:{post_ts}:"):
+            continue
         if cols.get(COL["receipt_status"], {}).get("text") != "Uploaded":
             continue
         if not cols.get(COL["statement_ref"], {}).get("text", "").startswith("slack:"):
