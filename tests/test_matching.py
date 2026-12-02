@@ -218,3 +218,11 @@ def test_slack_plain_and_problem_body():
     told = slack_plain("x <https://a.monday.com/boards/1/pulses/2> and <http://Amazon.ca|Amazon.ca> &amp; y")
     assert "https://a.monday.com/boards/1/pulses/2" in told and "Amazon.ca & y" in told
     assert problem_body("*Orphan Sponsorship (charity not named)*: Is this donation from Canada?") == "Is this donation from Canada?"
+
+
+def test_same_merchant():
+    from receipt_bot.main import same_merchant
+    assert same_merchant("Bud Shawson", "BVD SHAWSON BVD SHAWSON MISSISSAUGA")
+    assert same_merchant("Petro-Canada", "PETRO-CANADA 00409      LONDON")
+    assert same_merchant("Costco Gas", "COSTCO GAS W1234 LONDON")
+    assert not same_merchant("Walmart", "AplPay THE HOME DEPOWATERTOWN           MA")
