@@ -58,6 +58,14 @@ Post the receipt photo or PDF in the channel, ideally with the property name in 
 - the Notes say which bank line paid it, and
 - the bank line is set to *Matched* with a link to the expense (lines still *Pending* are left for the daily reconciliation).
 
+A bill paid through a payment processor shows up as two bank lines: the bill and the processor's fee (e.g. Enbridge $64.20 + `KUBRAENBRIDGECONVFEE` $1.12 for a $65.32 receipt). The bot pairs the two when they're on the same account within a day of each other and add up to the receipt.
+
+**Keeping bank lines matched.** Every run, after the Slack posts, the bot re-checks receipts dated in the last `SWEEP_DAYS` (75) days. It does the same for a receipt that's posted again or already logged:
+- if the expense's notes name a bank line that is no longer *Matched* (e.g. the bank feed dropped a posted charge and it went back to *Needs Review*), that line is set back to *Matched* with a note;
+- if the expense has no bank line yet, the bot looks for one again and links it.
+
+The nightly summary counts these as "bank line(s) matched to receipts already logged".
+
 Accounts the bank sync doesn't cover (Cash, Falis, and Amex 1007 on Canada receipts) aren't checked. `BANK_ACCOUNTS` in `config.py` maps each synced account to its Account label.
 
 **Matching statement lines:** if the board already has a line with the same amount, a date within ±3 days, a matching (or blank) account, and no receipt yet, the bot attaches the receipt to that line instead of creating a duplicate.

@@ -190,3 +190,62 @@ def test_refund_matched_only_when_its_purchase_is():
     assert "refunds the purchase on bank item buy" in values[BANK["Canada"]["notes"]]["text"]
     # Its purchase isn't matched yet: the credit is left for review.
     assert bank.find_refund("Canada", 74.68, date(2026, 11, 2), None) is None
+
+
+def test_bill_plus_processor_fee_line():
+    rows = [row("e", 64.20, "2026-11-23", name="Enbridge Gas"), row("k", 1.12, "2026-11-23", name="KUBRAENBRIDGECONVFEE"),
+            row("x", 1.12, "2026-11-10", name="KUBRAENBRIDGECONVFEE")]
+    assert sorted(match(rows, 65.32, "2026-11-20")) == ["e", "k"]
+    # The fee has to be on the same account and within a day of the bill.
+    rows = [row("e", 64.20, "2026-11-23", name="Enbridge Gas"), row("k", 1.12, "2026-11-23", last4="1001", name="KUBRA FEE")]
+    assert match(rows, 65.32, "2026-11-20") is None
+    rows = [row("e", 64.20, "2026-11-23", name="Enbridge Gas"), row("k", 1.12, "2026-11-27", name="KUBRA FEE")]
+    assert match(rows, 65.32, "2026-11-20") is None
+    # Two different bills that could each take the fee: ambiguous, left for a person.
+    rows = [row("e", 64.20, "2026-11-23", name="Enbridge Gas"), row("h", 64.20, "2026-11-23", name="London Hydro"),
+            row("k", 1.12, "2026-11-23", name="KUBRA FEE")]
+    assert match(rows, 65.32, "2026-11-20") is None
+
+
+def test_linked_bank_ids():
+    from receipt_bot.bank import linked_bank_ids
+    notes = ("Bank: paid from RBC ••9906: 'Monteagudo.ivy' $931.44 on Nov 16 (bank item 13571296051).\n"
+             "Bank: split charge 64.20 + 1.12 = $65.32 (bank items 13633697433, 13633712764)")
+    assert linked_bank_ids(notes) == ["13571296051", "13633697433", "13633712764"]
+    assert linked_bank_ids("no bank line") == []
+
+
+class DroppedMonday(FakeMonday):
+    """A Matched line the bank feed knocked back to Needs Review."""
+    def workspace_boards_with_columns(self, ws, cols):
+        p = BANK["Canada"]["plaid_id"]
+        return [{"id": "31", "name": "November", "description": "November 2026", "column_ids": {p}}]
+
+    def board_items(self, board_id, cols):
+        c = BANK["Canada"]
+        if board_id != 31:
+            return []
+
+        def item(id, name, when, out, status):
+            return {"id": id, "name": name, "group": {"title": "RBC Business Mastercard ••9906"}, "cols": {
+                c["date"]: {"text": when}, c["account"]: {"text": "RBC Business Mastercard ••9906"},
+                c["money_out"]: {"text": out}, c["reconciliation"]: {"text": status},
+                c["bank_status"]: {"text": "Posted"}, c["notes"]: {"text": "old note"}}}
+        return [item("13571296051", "Monteagudo.ivy", "2026-11-16", "931.44", "Needs Review"),
+                item("13452497197", "Monteagudo.ivy", "2026-11-02", "1034.33", "Matched")]
+
+
+def test_rematch_puts_linked_line_back_to_matched():
+    fake = DroppedMonday()
+    bank = BankStatements(fake)
+    notes = "Bank: paid from RBC: 'Monteagudo.ivy' $931.44 on Nov 16 (bank item 13571296051)."
+    fixed = bank.rematch("Canada", notes, date(2026, 11, 16), 500, "900", "Ivy Monteagudo", date(2026, 12, 3))
+    assert [r["id"] for r in fixed] == ["13571296051"]
+    board, item, values = fake.updates[0]
+    assert (board, item) == (31, "13571296051")
+    assert values[BANK["Canada"]["reconciliation"]] == {"label": "Matched"}
+    assert values[BANK["Canada"]["notes"]]["text"].startswith("old note\nExpense: Ivy Monteagudo")
+    # Already Matched lines are left alone; notes without a bank line give None.
+    bank2 = BankStatements(DroppedMonday())
+    assert bank2.rematch("Canada", "(bank item 13452497197)", date(2026, 11, 2), 500, "901", "Ivy", date(2026, 12, 3)) == []
+    assert bank2.rematch("Canada", "nothing here", date(2026, 11, 2), 500, "901", "Ivy", date(2026, 12, 3)) is None
