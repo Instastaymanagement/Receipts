@@ -121,6 +121,8 @@ RUN_HOUR_LOCAL = 21
 
 # How far back to look in Slack. Covers missed nights and ⚠️ posts that get fixed later.
 LOOKBACK_DAYS = int(os.environ.get("LOOKBACK_DAYS", "7"))
+# The nightly bank sweep re-checks receipts dated within this many days (see Runner.sweep_bank).
+SWEEP_DAYS = int(os.environ.get("SWEEP_DAYS", "75"))
 
 # A statement line counts as the same charge if the date is within this many days.
 MATCH_DATE_WINDOW_DAYS = 3

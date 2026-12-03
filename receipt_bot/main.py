@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 from .config import (
     BOARDS, CATEGORIES, COL, PROPERTY_ALIASES, SUB_COL, COUNTRIES, DONE_REACTION, DRY_RUN, LOOKBACK_DAYS,
-    MONDAY_ACCOUNT_URL, TIMEZONE, WARN_REACTION, env,
+    MONDAY_ACCOUNT_URL, SWEEP_DAYS, TIMEZONE, WARN_REACTION, env,
 )
 from .bank import BankStatements
 from .boards import BoardManager, next_month
@@ -41,6 +41,7 @@ SKIP_REPLY = re.compile(r"^\s*(skip|ignore|don'?t log( this| it)?|do not log( th
 class Stats:
     logged: dict = field(default_factory=lambda: {c: 0 for c in COUNTRIES})
     attached: int = 0
+    rematched: int = 0  # bank lines put back to Matched, or newly matched to receipts already logged
     needs_attention: int = 0
     errors: int = 0
 
@@ -214,7 +215,69 @@ class Runner:
                 self.stats.errors += 1
                 print(f"Error on message {msg.get('ts')}:", file=sys.stderr)
                 traceback.print_exc()
+        self.sweep_bank()
         self.post_summary()
+
+    def recheck_bank(self, country: str, board_id: int, item: dict) -> None:
+        """A receipt already on an expense board: make sure the bank line(s) that paid it say Matched.
+
+        The bank feed can knock a matched line back to Needs Review, and a line the bot couldn't pair when it
+        logged the receipt (e.g. a bill plus a separate KUBRA fee line) may be matchable now."""
+        try:
+            cols = item["cols"]
+            amount = _amount_value(cols.get(COL["amount"], {}).get("text", ""))
+            when = _date_value(cols.get(COL["date"], {}).get("text", ""))
+            if amount is None or amount <= 0 or when is None:
+                return  # refunds and undated lines are left to a person
+            notes = cols.get(COL["notes"], {}).get("text", "")
+            vendor = item.get("name") or "Receipt"
+            today = datetime.now(TZ).date()
+            fixed = self.bank.rematch(country, notes, when, board_id, item["id"], vendor, today)
+            if fixed is not None:
+                if fixed:
+                    self.stats.rematched += len(fixed)
+                    print(f"Bank line(s) {', '.join(r['id'] for r in fixed)} matched again to item {item['id']}")
+                return
+            account = cols.get(COL["account"], {}).get("text", "") or None
+            bank = self.bank.find(country, amount, when, account)
+            if not bank:
+                return
+            self.bank.claim(bank, country, board_id, item["id"], vendor, today)
+            text = (notes + f"\nBank: paid from {bank.describe()}. (Matched {today:%Y-%m-%d} by the receipt bot.)").strip()
+            update = {COL["notes"]: {"text": text}}
+            if not account and bank.account:
+                update[COL["account"]] = {"label": bank.account}
+            self.monday.update_item(board_id, item["id"], update)
+            cols.setdefault(COL["notes"], {})["text"] = text
+            self.stats.rematched += len(bank.rows)
+            print(f"Matched item {item['id']} to bank line(s) {', '.join(r['id'] for r in bank.rows)}")
+        except Exception:
+            print(f"Couldn't re-check the bank for item {item.get('id')}:", file=sys.stderr)
+            traceback.print_exc()
+
+    def sweep_bank(self) -> None:
+        """Every night: receipts logged in the last SWEEP_DAYS whose bank line isn't Matched (knocked off by
+        the bank feed, or never paired) get re-checked, so the bank boards don't show Needs Review for
+        charges that already have a receipt."""
+        cutoff = datetime.now(TZ).date() - timedelta(days=SWEEP_DAYS)
+        for country in COUNTRIES:
+            try:
+                boards = self.boards.known(country)
+            except Exception:
+                traceback.print_exc()
+                continue
+            for board_id in boards:
+                try:
+                    items = self.items(board_id)
+                except Exception:
+                    print(f"Couldn't read expense board {board_id}:", file=sys.stderr)
+                    traceback.print_exc()
+                    continue
+                for item in items:
+                    cols = item["cols"]
+                    when = _date_value(cols.get(COL["date"], {}).get("text", ""))
+                    if (when and when >= cutoff and cols.get(COL["receipt_status"], {}).get("text") == "Uploaded"):
+                        self.recheck_bank(country, board_id, item)
 
     def process(self, msg: dict, text: str, warned: bool, has_new_reply: bool, last_bot_text: str = "",
                 human: list[dict] | None = None) -> None:
@@ -518,6 +581,7 @@ class Runner:
         else:
             done = already_logged(items, ref) or (own_board and already_logged(self.items(own_board), ref))
         if done:
+            self.recheck_bank(country, done.get("_board", board_id), done)
             return None
 
         warnings = []
@@ -565,6 +629,7 @@ class Runner:
                     dup_board = b_id
                     break
             if dup:
+                self.recheck_bank(country, dup_board, dup)
                 raise Duplicate(f"{when:%b %d}, ${r.total:,.2f}: {item_url(dup_board, dup['id'])}")
         if match:
             cols = match["cols"]
@@ -647,11 +712,13 @@ class Runner:
         total = sum(s.logged.values()) + s.attached
         if self.boards.created:
             self.slack.post(self.channel, "Created new expense board(s) on Monday: " + ", ".join(self.boards.created))
-        if not (total or s.needs_attention or s.errors):
+        if not (total or s.rematched or s.needs_attention or s.errors):
             print("No new receipts.")
             return
         parts = [f"*Receipts run {datetime.now(TZ):%b %d}:* {total} logged"]
         parts.append(f"({', '.join(f'{c} {n}' for c, n in s.logged.items())}, {s.attached} matched to existing statement lines)")
+        if s.rematched:
+            parts.append(f"· {s.rematched} bank line(s) matched to receipts already logged")
         if s.needs_attention:
             parts.append(f"· :warning: {s.needs_attention} post(s) need attention")
         if s.errors:

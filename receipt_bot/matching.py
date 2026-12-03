@@ -187,6 +187,16 @@ def _merchant(name: str) -> str:
     return words[0] if words else ""
 
 
+_FEE_WORDS = ("fee", "conv", "kubra", "surcharge", "service charge", "paymentus", "paysimply", "plastiq")
+
+
+def is_fee_line(name: str) -> bool:
+    """A bank line that is a payment processor's fee (e.g. "KUBRAENBRIDGECONVFEE"), charged as its own line
+    next to the bill it was paid with."""
+    n = (name or "").lower()
+    return any(w in n for w in _FEE_WORDS)
+
+
 def find_bank_match(rows: list[dict], total: float, when: date, last4s: set[str] | None,
                     days_before: int, days_after: int, any_date: bool = False,
                     strict: bool = False) -> list[dict] | None:
@@ -197,7 +207,8 @@ def find_bank_match(rows: list[dict], total: float, when: date, last4s: set[str]
     A line counts when it's dated days_before before to days_after after the receipt (anywhere in
     the rows when any_date, i.e. the receipt was booked to the month it was paid). One line for the
     whole amount wins; otherwise 2-4 lines from the same merchant on the same account that add up to
-    it (Costco/Amazon charge each shipment separately).
+    it (Costco/Amazon charge each shipment separately), or a bill plus the payment processor's fee line
+    charged on the same account within a day of it (Enbridge $64.20 + KUBRA fee $1.12 = $65.32).
     strict: only a single line, and only if it's the only one for that amount (no closest-date pick, no splits).
     """
     def fits(row):
@@ -227,6 +238,16 @@ def find_bank_match(rows: list[dict], total: float, when: date, last4s: set[str]
             for combo in combinations(lines, size):
                 if abs(sum(r["amount"] for r in combo) - total) <= 0.01:
                     found.append(list(combo))
+                    if len(found) > 1:
+                        return None
+    if not found:
+        fees = [r for r in pool if is_fee_line(r["name"]) and r["amount"] < total]
+        for fee in fees:
+            for bill in pool:
+                if (bill is not fee and not is_fee_line(bill["name"]) and bill["last4"] == fee["last4"]
+                        and abs((bill["date"] - fee["date"]).days) <= 1
+                        and abs(bill["amount"] + fee["amount"] - total) <= 0.01):
+                    found.append([bill, fee])
                     if len(found) > 1:
                         return None
     return found[0] if found else None

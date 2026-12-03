@@ -58,6 +58,17 @@ def months_around(when: date, days_after: int = BANK_DAYS_AFTER) -> list[str]:
     return months
 
 
+_BANK_ITEMS_RE = re.compile(r"bank items? ((?:\d{6,}(?:,\s*|\s*\+\s*|\s+and\s+)?)+)", re.I)
+
+
+def linked_bank_ids(notes: str) -> list[str]:
+    """Bank Statements item IDs an expense's notes say it was paid by ("bank item 123", "bank items 1, 2")."""
+    ids = []
+    for m in _BANK_ITEMS_RE.finditer(notes or ""):
+        ids += re.findall(r"\d{6,}", m.group(1))
+    return list(dict.fromkeys(ids))
+
+
 def _amount(text: str) -> float | None:
     try:
         return float(text.replace(",", ""))
@@ -230,3 +241,33 @@ class BankStatements:
                 cfg["notes"]: {"text": r["notes"]},
             })
             r["reconciliation"] = "Matched"
+
+    def rematch(self, country: str, notes: str, when: date, expense_board: int, item_id: str, vendor: str,
+                today: date) -> list[dict] | None:
+        """Put the bank line(s) an expense is linked to (its notes name them) back to Matched if something
+        knocked them off it, e.g. the bank feed dropping a posted charge. None when the notes name no bank
+        line; otherwise the lines that were fixed (empty if all were still Matched)."""
+        ids = linked_bank_ids(notes)
+        if not ids:
+            return None
+        cfg = BANK[country]
+        start = when - timedelta(days=BANK_DAYS_BEFORE + 31)
+        fixed = []
+        for m in months_around(start, BANK_DAYS_LATE + 62):
+            for r in self.rows(country, m) + self.credits(country, m):
+                if r["id"] not in ids or r["id"] in self.used:
+                    continue
+                self.used.add(r["id"])
+                if r["reconciliation"] in BANK_SETTLED or not r["posted"] or item_id == "dry-run":
+                    continue
+                was = r["reconciliation"] or "blank"
+                r["notes"] = (r["notes"] + "\n" + f"Expense: {vendor} (board {expense_board}, item {item_id}) — matched "
+                              f"again {today:%Y-%m-%d} by the receipt bot: the line was {was}, and the expense "
+                              f"and its receipt still point here").strip()
+                self.monday.update_item(r["board_id"], r["id"], {
+                    cfg["reconciliation"]: {"label": "Matched"},
+                    cfg["notes"]: {"text": r["notes"]},
+                })
+                r["reconciliation"] = "Matched"
+                fixed.append(r)
+        return fixed
