@@ -17,7 +17,7 @@ import re
 
 from .extractor import IMAGE_TYPES, MAX_IMAGE_BYTES, TEXT_TYPES, Extractor, Receipt
 from .matching import (
-    already_logged, booking_month, file_logged, split_by_property, split_logged, find_duplicate, find_statement_match,
+    already_logged, booking_month, is_fee_line, file_logged, split_by_property, split_logged, find_duplicate, find_statement_match,
     resolve_account, resolve_property,
 )
 from .monday_api import Monday
@@ -239,8 +239,10 @@ class Runner:
                     print(f"Bank line(s) {', '.join(r['id'] for r in fixed)} matched again to item {item['id']}")
                 return
             account = cols.get(COL["account"], {}).get("text", "") or None
-            bank = self.bank.find(country, amount, when, account)
-            if not bank:
+            # Only lines near the receipt date from the same merchant (or its processor's fee line): this runs
+            # over every receipt, so a same-amount line from another store or a later month must not count.
+            bank = self.bank.find(country, amount, when, account, late=False)
+            if not bank or not all(same_merchant(vendor, r["name"]) or is_fee_line(r["name"]) for r in bank.rows):
                 return
             self.bank.claim(bank, country, board_id, item["id"], vendor, today)
             text = (notes + f"\nBank: paid from {bank.describe()}. (Matched {today:%Y-%m-%d} by the receipt bot.)").strip()
