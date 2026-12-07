@@ -64,7 +64,13 @@ A bill paid through a payment processor shows up as two bank lines: the bill and
 - if the expense's notes name a bank line that is no longer *Matched* (e.g. the bank feed dropped a posted charge and it went back to *Needs Review*), that line is set back to *Matched* with a note;
 - if the expense has no bank line yet, the bot looks for one again and links it.
 
+After that it tries two cases the one-by-one check can't settle:
+- **identical payments:** several receipts from one merchant for the same amount (e.g. two $1,900 rents to the same landlord paid the same day) and exactly as many open bank lines for that amount are paired in date order;
+- **one payment, several receipts:** a bank line that equals 2–4 receipts from the same merchant (e.g. three Booking.com invoices paid in one $486.38 payment) is matched to all of them.
+
 The nightly summary counts these as "bank line(s) matched to receipts already logged".
+
+**Company expenses.** A receipt with no property in the post, file name or shipping address is logged as *Company / Overhead* when its category is a company cost (Software & Subscriptions, Travel & Vehicle, Meals, Office & Admin, Professional Fees), instead of asking which property. Supplies, repairs, furnishings and the like still ask.
 
 Accounts the bank sync doesn't cover (Cash, Falis, and Amex 1007 on Canada receipts) aren't checked. `BANK_ACCOUNTS` in `config.py` maps each synced account to its Account label.
 

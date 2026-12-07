@@ -8,16 +8,16 @@ from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from .config import (
-    BOARDS, CATEGORIES, COL, PROPERTY_ALIASES, SUB_COL, COUNTRIES, DONE_REACTION, DRY_RUN, LOOKBACK_DAYS,
+    BANK_DAYS_AFTER, BANK_DAYS_BEFORE, BOARDS, CATEGORIES, COL, PROPERTY_ALIASES, SUB_COL, COUNTRIES, DONE_REACTION, DRY_RUN, LOOKBACK_DAYS,
     MONDAY_ACCOUNT_URL, SWEEP_DAYS, TIMEZONE, WARN_REACTION, env,
 )
-from .bank import BankStatements
+from .bank import BankStatements, account_last4s
 from .boards import BoardManager, next_month
 import re
 
 from .extractor import IMAGE_TYPES, MAX_IMAGE_BYTES, TEXT_TYPES, Extractor, Receipt
 from .matching import (
-    already_logged, booking_month, is_fee_line, file_logged, split_by_property, split_logged, find_duplicate, find_statement_match,
+    already_logged, booking_month, combine_receipts, is_fee_line, pair_identical, file_logged, split_by_property, split_logged, find_duplicate, find_statement_match,
     resolve_account, resolve_property,
 )
 from .monday_api import Monday
@@ -32,6 +32,9 @@ RETRY_WARNINGS = os.environ.get("RETRY_WARNINGS", "").lower() in ("1", "true", "
 RECHECK = {t.strip() for t in os.environ.get("RECHECK_POSTS", "").split(",") if t.strip()}
 # A thread reply that just says to skip the post: nothing gets logged and the post is closed.
 # The post or a reply says it's a company cost, not a property's ("Instastay company expense", "overhead").
+# Categories that are a company cost when the receipt names no property (software, travel, meals, office,
+# professional fees): logged as Company / Overhead instead of asking which property.
+COMPANY_CATEGORIES = {"Software & Subscriptions", "Travel & Vehicle", "Meals", "Office & Admin", "Professional Fees"}
 OVERHEAD_TEXT = re.compile(r"\b(company|business|office|corporate)\s+(expense|cost|purchase)\b|\boverhead\b|\bnot (for )?a property\b", re.I)
 COUNTRY_TEXT = {"USA": re.compile(r"\b(USA|U\.S\.A?|United States)\b"), "Canada": re.compile(r"\b(Canada|Canadian)\b", re.I)}
 SKIP_REPLY = re.compile(r"^\s*(skip|ignore|don'?t log( this| it)?|do not log( this| it)?|not an expense|personal( expense| purchase)?)[.!]?\s*$", re.I)
@@ -218,17 +221,18 @@ class Runner:
         self.sweep_bank()
         self.post_summary()
 
-    def recheck_bank(self, country: str, board_id: int, item: dict) -> None:
+    def recheck_bank(self, country: str, board_id: int, item: dict) -> bool:
         """A receipt already on an expense board: make sure the bank line(s) that paid it say Matched.
 
         The bank feed can knock a matched line back to Needs Review, and a line the bot couldn't pair when it
-        logged the receipt (e.g. a bill plus a separate KUBRA fee line) may be matchable now."""
+        logged the receipt (e.g. a bill plus a separate KUBRA fee line) may be matchable now.
+        Returns False for a receipt that still has no bank line (the sweep then tries ties and sums)."""
         try:
             cols = item["cols"]
             amount = _amount_value(cols.get(COL["amount"], {}).get("text", ""))
             when = _date_value(cols.get(COL["date"], {}).get("text", ""))
             if amount is None or amount <= 0 or when is None:
-                return  # refunds and undated lines are left to a person
+                return True  # refunds and undated lines are left to a person
             notes = cols.get(COL["notes"], {}).get("text", "")
             vendor = item.get("name") or "Receipt"
             today = datetime.now(TZ).date()
@@ -237,24 +241,72 @@ class Runner:
                 if fixed:
                     self.stats.rematched += len(fixed)
                     print(f"Bank line(s) {', '.join(r['id'] for r in fixed)} matched again to item {item['id']}")
-                return
+                return True
             account = cols.get(COL["account"], {}).get("text", "") or None
             # Only lines near the receipt date from the same merchant (or its processor's fee line): this runs
             # over every receipt, so a same-amount line from another store or a later month must not count.
             bank = self.bank.find(country, amount, when, account, late=False)
             if not bank or not all(same_merchant(vendor, r["name"]) or is_fee_line(r["name"]) for r in bank.rows):
-                return
-            self.bank.claim(bank, country, board_id, item["id"], vendor, today)
-            text = (notes + f"\nBank: paid from {bank.describe()}. (Matched {today:%Y-%m-%d} by the receipt bot.)").strip()
-            update = {COL["notes"]: {"text": text}}
-            if not account and bank.account:
-                update[COL["account"]] = {"label": bank.account}
-            self.monday.update_item(board_id, item["id"], update)
-            cols.setdefault(COL["notes"], {})["text"] = text
-            self.stats.rematched += len(bank.rows)
-            print(f"Matched item {item['id']} to bank line(s) {', '.join(r['id'] for r in bank.rows)}")
+                return False
+            self.link_bank(country, board_id, item, bank)
+            return True
         except Exception:
             print(f"Couldn't re-check the bank for item {item.get('id')}:", file=sys.stderr)
+            traceback.print_exc()
+            return True
+
+    def link_bank(self, country: str, board_id: int, item: dict, bank, why: str = "") -> None:
+        """Mark the bank line(s) Matched to an expense already on a board and note the line on the expense."""
+        cols = item["cols"]
+        vendor = item.get("name") or "Receipt"
+        today = datetime.now(TZ).date()
+        account = cols.get(COL["account"], {}).get("text", "") or None
+        self.bank.claim(bank, country, board_id, item["id"], vendor, today)
+        notes = cols.get(COL["notes"], {}).get("text", "")
+        text = (notes + f"\nBank: paid from {bank.describe()}{why}. (Matched {today:%Y-%m-%d} by the receipt bot.)").strip()
+        update = {COL["notes"]: {"text": text}}
+        if not account and bank.account:
+            update[COL["account"]] = {"label": bank.account}
+        self.monday.update_item(board_id, item["id"], update)
+        cols.setdefault(COL["notes"], {})["text"] = text
+        self.stats.rematched += len(bank.rows)
+        print(f"Matched item {item['id']} to bank line(s) {', '.join(r['id'] for r in bank.rows)}{why}")
+
+    def pair_leftovers(self, country: str, leftovers: list[tuple[int, dict]]) -> None:
+        """Receipts the one-by-one check couldn't pair: same-amount ties (two identical rents paid the same day)
+        and one payment covering several receipts from the same merchant."""
+        receipts = []
+        for board_id, item in leftovers:
+            cols = item["cols"]
+            receipts.append({
+                "id": item["id"], "board_id": board_id, "item": item, "vendor": item.get("name") or "",
+                "amount": _amount_value(cols.get(COL["amount"], {}).get("text", "")),
+                "date": _date_value(cols.get(COL["date"], {}).get("text", "")),
+                "last4s": account_last4s(country, cols.get(COL["account"], {}).get("text", "") or None),
+            })
+        receipts = [r for r in receipts if r["amount"] and r["date"] and r["last4s"] != set()]
+        if not receipts:
+            return
+        start = min(r["date"] for r in receipts) - timedelta(days=BANK_DAYS_BEFORE)
+        end = max(r["date"] for r in receipts) + timedelta(days=BANK_DAYS_AFTER)
+        try:
+            lines = self.bank.open_lines(country, start, end)
+            paired = set()
+            for r, line in pair_identical(receipts, lines, same_merchant, BANK_DAYS_BEFORE, BANK_DAYS_AFTER):
+                if line["id"] in self.bank.used:
+                    continue
+                self.link_bank(country, r["board_id"], r["item"], self.bank.match_for(country, line),
+                               f" (one of several identical ${line['amount']:,.2f} payments, paired in date order)")
+                paired.add(r["id"])
+            rest = [r for r in receipts if r["id"] not in paired]
+            lines = [ln for ln in lines if ln["id"] not in self.bank.used]
+            for combo, line in combine_receipts(rest, lines, same_merchant, BANK_DAYS_BEFORE, BANK_DAYS_AFTER):
+                parts = " + ".join(f"${r['amount']:,.2f}" for r in combo)
+                for r in combo:
+                    self.link_bank(country, r["board_id"], r["item"], self.bank.match_for(country, line),
+                                   f" (one payment for {len(combo)} receipts: {parts})")
+        except Exception:
+            print(f"Couldn't pair leftover receipts for {country}:", file=sys.stderr)
             traceback.print_exc()
 
     def sweep_bank(self) -> None:
@@ -263,6 +315,7 @@ class Runner:
         charges that already have a receipt."""
         cutoff = datetime.now(TZ).date() - timedelta(days=SWEEP_DAYS)
         for country in COUNTRIES:
+            leftovers: list[tuple[int, dict]] = []
             try:
                 boards = self.boards.known(country)
             except Exception:
@@ -279,7 +332,9 @@ class Runner:
                     cols = item["cols"]
                     when = _date_value(cols.get(COL["date"], {}).get("text", ""))
                     if (when and when >= cutoff and cols.get(COL["receipt_status"], {}).get("text") == "Uploaded"):
-                        self.recheck_bank(country, board_id, item)
+                        if not self.recheck_bank(country, board_id, item):
+                            leftovers.append((board_id, item))
+            self.pair_leftovers(country, leftovers)
 
     def process(self, msg: dict, text: str, warned: bool, has_new_reply: bool, last_bot_text: str = "",
                 human: list[dict] | None = None) -> None:
@@ -481,6 +536,8 @@ class Runner:
             if len(by_bank) == 1:
                 country_hint = by_bank[0]
         overhead = r.is_overhead or (not prop_id and not group and bool(OVERHEAD_TEXT.search(text)))
+        by_category = not overhead and not prop_id and not group and r.category in COMPANY_CATEGORIES
+        overhead = overhead or by_category
         if r.category == "Donations":
             # Donations are company charity: no property, whatever the post or receipt says.
             if not country_hint:
@@ -494,7 +551,8 @@ class Runner:
         elif prop:
             country = prop["country"]
         elif overhead and country_hint:
-            country, matched_by = country_hint, "Slack post (company expense)"
+            country, matched_by = country_hint, (f"category {r.category} (company expense, no property named)"
+                                                 if by_category else "Slack post (company expense)")
         elif overhead:
             raise Problem("Got it, a company expense. Is it for Canada or the USA? Reply with the country and I'll log it.")
         else:
