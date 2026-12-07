@@ -226,3 +226,41 @@ def test_same_merchant():
     assert same_merchant("Petro-Canada", "PETRO-CANADA 00409      LONDON")
     assert same_merchant("Costco Gas", "COSTCO GAS W1234 LONDON")
     assert not same_merchant("Walmart", "AplPay THE HOME DEPOWATERTOWN           MA")
+
+
+from datetime import date as _d
+from receipt_bot.matching import combine_receipts, pair_identical
+
+
+def _same(vendor, name):
+    v, n = vendor.lower().split()[0][:5], name.lower()
+    return v in n
+
+
+def _r(id, amount, when, vendor, last4s=None):
+    return {"id": id, "amount": amount, "date": _d.fromisoformat(when), "vendor": vendor, "last4s": last4s}
+
+
+def _ln(id, amount, when, name, last4="2416"):
+    return {"id": id, "amount": amount, "date": _d.fromisoformat(when), "name": name, "last4": last4}
+
+
+def test_pair_identical_rents_paid_the_same_day():
+    receipts = [_r("e1", 1900, "2026-11-29", "Alpha Management"), _r("e2", 1900, "2026-11-29", "Alpha Management")]
+    lines = [_ln("b1", 1900, "2026-12-01", "Debit to ALPHA MANAGEMENT"), _ln("b2", 1900, "2026-12-01", "Debit to ALPHA MANAGEMENT")]
+    assert sorted((r["id"], ln["id"]) for r, ln in pair_identical(receipts, lines, _same, 2, 7)) == [("e1", "b1"), ("e2", "b2")]
+    # Three lines for two receipts: can't tell which one is extra, so nothing.
+    lines.append(_ln("b3", 1900, "2026-12-02", "Debit to ALPHA MANAGEMENT"))
+    assert pair_identical(receipts, lines, _same, 2, 7) == []
+    # A single receipt is never paired here (the normal check handles it).
+    assert pair_identical(receipts[:1], lines[:1], _same, 2, 7) == []
+
+
+def test_combine_receipts_one_payment_for_several_invoices():
+    receipts = [_r("a", 48.71, "2026-11-12", "Booking.com"), _r("b", 251.03, "2026-11-12", "Booking.com"),
+                _r("c", 186.64, "2026-11-12", "Booking.com"), _r("d", 99.00, "2026-11-12", "Expedia")]
+    lines = [_ln("x", 486.38, "2026-11-19", "Debit to BOOKING.COM")]
+    found = combine_receipts(receipts, lines, _same, 2, 7)
+    assert [(sorted(r["id"] for r in combo), ln["id"]) for combo, ln in found] == [(["a", "b", "c"], "x")]
+    # Outside the window: nothing.
+    assert combine_receipts(receipts, [_ln("x", 486.38, "2026-12-10", "Debit to BOOKING.COM")], _same, 2, 7) == []

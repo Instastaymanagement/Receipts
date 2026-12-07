@@ -272,3 +272,12 @@ class BankStatements:
                 r["reconciliation"] = "Matched"
                 fixed.append(r)
         return fixed
+
+    def open_lines(self, country: str, start: date, end: date) -> list[dict]:
+        """Posted Money Out lines dated start..end that nobody has matched yet (and no receipt claimed this run)."""
+        return [r for m in months_around(start, (end - start).days) for r in self.rows(country, m)
+                if start <= r["date"] <= end and r["posted"] and r["reconciliation"] not in BANK_SETTLED
+                and r["id"] not in self.used]
+
+    def match_for(self, country: str, line: dict) -> BankMatch:
+        return BankMatch([line], BANK_ACCOUNTS[country].get(line["last4"]))

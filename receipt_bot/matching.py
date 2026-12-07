@@ -312,3 +312,54 @@ def split_by_property(lines: list[tuple[str | None, float | None]], valid_ids, t
             amount_left, tax_left = round(amount_left - amount, 2), round(tax_left - part_tax, 2)
         parts.append((pid, amount, part_tax, idx[pid]))
     return parts
+
+
+def _fits(receipt: dict, line: dict, days_before: int, days_after: int) -> bool:
+    """A bank line could have paid this receipt: right account (if known) and dated in the window."""
+    if receipt["last4s"] is not None and line["last4"] not in receipt["last4s"]:
+        return False
+    return -days_before <= (line["date"] - receipt["date"]).days <= days_after
+
+
+def pair_identical(receipts: list[dict], lines: list[dict], merchant_ok, days_before: int,
+                   days_after: int) -> list[tuple[dict, dict]]:
+    """Same-amount receipts and bank lines that tie (two $1,900 rents paid the same day to the same landlord):
+    when a group of k receipts from one merchant for the same amount has exactly k open bank lines that fit,
+    pair them in date order. Which receipt goes with which line doesn't matter: they're interchangeable.
+
+    receipts: [{id, amount, date, last4s, vendor}]; lines: open Money Out lines.
+    merchant_ok(vendor, bank_name) says whether a line can be from the receipt's merchant."""
+    groups: dict[float, list[dict]] = {}
+    for r in receipts:
+        groups.setdefault(round(r["amount"], 2), []).append(r)
+    pairs = []
+    for amount, group in groups.items():
+        if len(group) < 2:
+            continue
+        cands = [ln for ln in lines if abs(ln["amount"] - amount) <= 0.01
+                 and all(_fits(r, ln, days_before, days_after) and merchant_ok(r["vendor"], ln["name"]) for r in group)]
+        if len(cands) != len(group):
+            continue
+        pairs += list(zip(sorted(group, key=lambda r: (r["date"], r["id"])), sorted(cands, key=lambda ln: (ln["date"], ln["id"]))))
+    return pairs
+
+
+def combine_receipts(receipts: list[dict], lines: list[dict], merchant_ok, days_before: int,
+                     days_after: int) -> list[tuple[list[dict], dict]]:
+    """One bank line that pays several receipts from the same merchant (three Booking.com invoices paid in one
+    $486.38 payment): 2-4 receipts that add up to the line exactly. Only when that's the line's one answer and
+    no receipt is claimed by two lines."""
+    found = []
+    for ln in lines:
+        pool = [r for r in receipts if r["amount"] < ln["amount"] and _fits(r, ln, days_before, days_after)
+                and merchant_ok(r["vendor"], ln["name"])]
+        pool = sorted(pool, key=lambda r: r["date"])[:12]  # keeps the search small
+        combos = [list(c) for size in (2, 3, 4) for c in combinations(pool, size)
+                  if abs(sum(r["amount"] for r in c) - ln["amount"]) <= 0.01]
+        if len(combos) == 1:
+            found.append((combos[0], ln))
+    claimed: dict[str, int] = {}
+    for combo, _ in found:
+        for r in combo:
+            claimed[r["id"]] = claimed.get(r["id"], 0) + 1
+    return [(combo, ln) for combo, ln in found if all(claimed[r["id"]] == 1 for r in combo)]
