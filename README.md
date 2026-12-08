@@ -70,6 +70,24 @@ After that it tries two cases the one-by-one check can't settle:
 
 The nightly summary counts these as "bank line(s) matched to receipts already logged".
 
+**Why a bank line isn't matched.** Last, the bot gives every posted bank line from the last `SWEEP_DAYS` days that isn't *Matched* or *Not an Expense* a label in the bank board's **Issue** column, and one line in its notes starting `Issue (date):` that says what to do. The labels, checked in this order:
+
+| Issue | Meaning |
+|---|---|
+| Dropped by bank | the bank feed removed the transaction |
+| Tax payment | GST/HST, federal tax and similar payments |
+| Income / deposit | money in: booking payouts, cashback, deposits |
+| Card payment / transfer | paying a card or moving money between the company's own accounts |
+| Bank fee / interest | interest, monthly/plan/foreign-transaction fees |
+| Receipt in Slack, not logged | a post in #expense-receipts has this amount but is waiting on an answer (the note links the thread and says the question) |
+| Possible receipt, check | an expense with this amount exists but the bot couldn't pair it (account/date/store off) |
+| Possible duplicate charge | the only receipt for this amount from this store is already matched to another bank line |
+| Amount differs | a receipt from the same store within 10 days is within 30% of the charge (tip, tax, wrong receipt) |
+| Refund, no refund receipt | money back from a store with no refund receipt logged |
+| Missing receipt | nothing on the expense boards or in Slack for this charge |
+
+The label is rewritten only when it changes, and cleared once the line is *Matched* or *Not an Expense*. Slack warnings now show the receipt's amount and date (`*Costco* ($238.97, Nov 26): …`) so the check can link a bank line to the post.
+
 **Company expenses.** A receipt with no property in the post, file name or shipping address is logged as *Company / Overhead* when its category is a company cost (Software & Subscriptions, Travel & Vehicle, Meals, Office & Admin, Professional Fees), instead of asking which property. Supplies, repairs, furnishings and the like still ask.
 
 Accounts the bank sync doesn't cover (Cash, Falis, and Amex 1007 on Canada receipts) aren't checked. `BANK_ACCOUNTS` in `config.py` maps each synced account to its Account label.
@@ -130,6 +148,7 @@ pytest -q
 - `receipt_bot/extractor.py`: Claude prompt and output fields
 - `receipt_bot/matching.py`: account lookup, duplicate and statement-line matching
 - `receipt_bot/bank.py`: reads the Bank Statements boards to find the line that paid each receipt
+- `receipt_bot/diagnose.py`: the rules behind the bank boards' Issue column
 - `receipt_bot/schedule.py`: 9 pm Toronto check (handles daylight saving)
 - `receipt_bot/config.py`: column IDs, account and category labels
 - `receipt_bot/boards.py`: finds or creates each month's board
