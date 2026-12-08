@@ -125,10 +125,10 @@ def diagnose(line: dict, money_in: bool, expenses: list[dict], pending: list[dic
         return CHECK, (f"Receipt {_expense_ref(other[0])} has the same amount but a different store name. If it's this "
                        f"charge, set Matched; otherwise the receipt for this charge is missing.")
     if not money_in:
-        close = [e for e in candidates if _within(e["date"], when, CLOSE_DAYS, CLOSE_DAYS) and merchant_ok(e["name"], shop)
+        close = [e for e in candidates if not e["linked"] and _within(e["date"], when, CLOSE_DAYS, CLOSE_DAYS) and merchant_ok(e["name"], shop)
                  and abs(e["amount"] - amount) <= CLOSE_SHARE * amount]
         if close:
-            close.sort(key=lambda e: (bool(e["linked"]), abs(e["amount"] - amount)))
+            close.sort(key=lambda e: abs(e["amount"] - amount))
             e = close[0]
             diff = amount - e["amount"]
             return AMOUNT_DIFFERS, (f"Closest receipt from this store is {_expense_ref(e)}, which is {_money(diff)} "
@@ -144,8 +144,8 @@ def diagnose(line: dict, money_in: bool, expenses: list[dict], pending: list[dic
     if bought:
         return REFUND, (f"Money back from {shop or name} ({_money(amount)}), likely a refund of an earlier purchase, but "
                         f"there's no refund receipt. Post the refund confirmation in #expense-receipts.")
-    return REFUND, (f"Money in from {shop or name} ({_money(amount)}) with no refund receipt or matching purchase. "
-                    f"Post the refund confirmation, or set Not an Expense if it's income or a transfer.")
+    return INCOME, (f"Money in from {shop or name} ({_money(amount)}) with no matching purchase, so most likely income "
+                    f"or a transfer. Set Not an Expense; if it's a refund, post the refund confirmation in #expense-receipts.")
 
 
 ISSUE_LINE = re.compile(r"^Issue \(\d{4}-\d{2}-\d{2}\): .*$\n?", re.M)

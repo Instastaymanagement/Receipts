@@ -86,7 +86,7 @@ The nightly summary counts these as "bank line(s) matched to receipts already lo
 | Refund, no refund receipt | money back from a store with no refund receipt logged |
 | Missing receipt | nothing on the expense boards or in Slack for this charge |
 
-The label is rewritten only when it changes, and cleared once the line is *Matched* or *Not an Expense*. Slack warnings now show the receipt's amount and date (`*Costco* ($238.97, Nov 26): …`) so the check can link a bank line to the post.
+The label is rewritten only when it changes, and cleared once the line is *Matched* or *Not an Expense*. Slack warnings now show the receipt's amount and date (`*Costco* ($238.97, Nov 26): …`) so the check can link a bank line to the post. A post warned before this change gets its warning repeated once with the amount, the next time it's re-checked.
 
 **Company expenses.** A receipt with no property in the post, file name or shipping address is logged as *Company / Overhead* when its category is a company cost (Software & Subscriptions, Travel & Vehicle, Meals, Office & Admin, Professional Fees), instead of asking which property. Supplies, repairs, furnishings and the like still ask.
 

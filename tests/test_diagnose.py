@@ -60,12 +60,15 @@ def test_amount_differs():
     label, detail = run(line("UBER EATS", 42.10), expenses=[exp("Uber Eats", 35.10)])
     assert label == d.AMOUNT_DIFFERS and "$7.00 less" in detail
     assert run(line("UBER EATS", 142.10), expenses=[exp("Uber Eats", 35.10)])[0] == d.MISSING
+    # another month's bill, already matched to its own bank line, isn't "close"
+    assert run(line("EVERSOURCE", 52.28), expenses=[exp("Eversource", 42.52, linked=["9"])])[0] == d.MISSING
 
 
 def test_refund():
     purchases = [line("AMAZON.CA", 74.68, date(2026, 9, 1), id="p")]
     assert run(line("AMAZON.CA 866-216-1072", 74.68, date(2026, 9, 24)), True, purchases=purchases)[0] == d.REFUND
     assert run(line("AMAZON.CA", 74.68), True, expenses=[exp("Amazon.ca", -74.68)])[0] == d.CHECK
+    assert run(line("DORIAN CLAY", 2100), True)[0] == d.INCOME
 
 
 def test_notes_with_issue():

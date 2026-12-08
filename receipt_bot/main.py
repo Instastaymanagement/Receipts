@@ -460,9 +460,14 @@ class Runner:
         if problems:
             self.stats.needs_attention += 1
             told = slack_plain(last_bot_text)
-            if warned and not has_new_reply and not logged and all(problem_body(p) in told for p in problems):
+            fresh = "\n".join(f":warning: {p}" for p in problems)
+            # An older warning without the receipt's amount is said again once with it, so the bank Issue check can
+            # point the bank line at this thread on later nights.
+            has_amounts = all(not re.search(r"\(\$[\d,]+\.\d\d", p) or re.search(r"\(\$[\d,]+\.\d\d", told)
+                              for p in problems)
+            if warned and not has_new_reply and not logged and has_amounts and all(problem_body(p) in told for p in problems):
                 print(f"Still needs attention, already told the thread: {ts}")
-                self.note_pending(msg, last_bot_text, human)
+                self.note_pending(msg, fresh, human)
                 return  # retry run with nothing new: don't repeat the same warning
             reply = "\n".join(lines + [f":warning: {p}" for p in problems])
             reply += "\nReply in this thread with the fix and I'll pick it up on the next nightly run."
