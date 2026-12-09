@@ -591,9 +591,13 @@ class Runner:
         prop_id, matched_by, prop_problem, prop_note = resolve_property(
             self.props_by_id, r.message_property_id, r.label_property_id, r.address_property_id,
             r.label_text, r.receipt_address)
+        line_props = {li.property_id for li in r.line_items if li.property_id in self.props_by_id}
         if group:
             matched_by = f"property column on the statement (split into {group.count} lines)"
-        elif not prop_id and len({li.property_id for li in r.line_items if li.property_id in self.props_by_id}) > 1:
+        elif not prop_id and len(line_props) == 1 and all(li.property_id in line_props for li in r.line_items if li.price):
+            # A statement whose lines all name the same property (e.g. a one-line contractor payment statement).
+            prop_id, matched_by, prop_problem = line_props.pop(), "property column on the statement", None
+        elif not prop_id and len(line_props) > 1:
             prop_problem = self.split_problem(r)
         prop = self.props_by_id.get(prop_id or "")
         # Country when there's no property: Claude's reading, the receipt's currency, the card it was paid
