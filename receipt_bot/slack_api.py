@@ -1,5 +1,7 @@
 """Minimal Slack Web API client (bot token)."""
 
+import time
+
 import requests
 
 API = "https://slack.com/api/"
@@ -18,10 +20,15 @@ class Slack:
         self.bot_user_id = self._call("auth.test")["user_id"]
 
     def _call(self, method: str, **params) -> dict:
-        if method in ("chat.postMessage", "reactions.add", "reactions.remove"):
-            resp = self.session.post(API + method, json=params, timeout=30)
-        else:
-            resp = self.session.get(API + method, params=params, timeout=30)
+        for attempt in range(6):
+            if method in ("chat.postMessage", "chat.delete", "reactions.add", "reactions.remove"):
+                resp = self.session.post(API + method, json=params, timeout=30)
+            else:
+                resp = self.session.get(API + method, params=params, timeout=30)
+            if resp.status_code != 429 or attempt == 5:
+                break
+            # Rate limited: wait as long as Slack says (deleting many old replies hits this).
+            time.sleep(int(resp.headers.get("Retry-After", "5")) + 1)
         resp.raise_for_status()
         data = resp.json()
         if not data.get("ok"):
