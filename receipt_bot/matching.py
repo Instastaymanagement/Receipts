@@ -237,12 +237,17 @@ def find_bank_match(rows: list[dict], total: float, when: date, last4s: set[str]
         picked = _pick_charges(groups, charges)
         if picked:
             return picked
-    found = []
+    found, seen = [], set()
     for lines in groups.values():
-        lines = sorted(lines, key=lambda r: r["date"])[:12]  # keeps the search small
+        lines = sorted(lines, key=lambda r: (r["date"], r["id"]))[:12]  # keeps the search small
         for size in (2, 3, 4, 5, 6):
             for combo in combinations(lines, size):
                 if abs(sum(r["amount"] for r in combo) - total) < 0.005:  # split parts add up to the cent
+                    # Identical lines (same amount, day, account, store) are interchangeable: one answer, not a tie.
+                    key = tuple(sorted((round(r["amount"], 2), r["date"], r["last4"], _merchant(r["name"])) for r in combo))
+                    if key in seen:
+                        continue
+                    seen.add(key)
                     found.append(list(combo))
                     if len(found) > 1:
                         return None
@@ -269,10 +274,11 @@ def _pick_charges(groups: dict[tuple, list[dict]], charges: list[float]) -> list
     for lines in groups.values():
         chosen = []
         for amt, n in need.items():
-            hits = [r for r in lines if abs(r["amount"] - amt) <= 0.005]
-            if len(hits) != n:
+            hits = sorted((r for r in lines if abs(r["amount"] - amt) <= 0.005), key=lambda r: (r["date"], r["id"]))
+            # More lines than charges is fine only when the spares are identical (same amount and day): any of them will do.
+            if len(hits) < n or (len(hits) > n and len({r["date"] for r in hits}) > 1):
                 break
-            chosen += hits
+            chosen += hits[:n]
         else:
             answers.append(chosen)
     return sorted(answers[0], key=lambda r: r["date"]) if len(answers) == 1 else None
