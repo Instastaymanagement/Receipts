@@ -290,3 +290,16 @@ def test_printed_card_charges():
         "dup" not in [r["id"] for r in find_bank_match(rows, 72.15, date(2026, 11, 22), {"1001"}, 2, 7, charges=charges)]
     got = find_bank_match(rows[:-1], 72.15, date(2026, 11, 22), {"1001"}, 2, 7, charges=charges)
     assert sorted(r["id"] for r in got) == ["0", "1", "2", "3", "4", "5"]
+
+
+def test_identical_lines_are_interchangeable():
+    from datetime import date
+    from receipt_bot.matching import find_bank_match
+    rows = [_amz("a", 33.88, 12), _amz("b", 33.88, 12), _amz("c", 9.03, 12)]
+    got = find_bank_match(rows, 42.91, date(2026, 11, 11), {"1001"}, 2, 7)
+    assert sorted(r["id"] for r in got) == ["a", "c"]
+    got = find_bank_match(rows, 42.91, date(2026, 11, 11), {"1001"}, 2, 7, charges=[9.03, 33.88])
+    assert sorted(r["id"] for r in got) == ["a", "c"]
+    # same amount on different days is a real choice: no guess
+    rows = [_amz("a", 33.88, 11), _amz("b", 33.88, 13), _amz("c", 9.03, 12)]
+    assert find_bank_match(rows, 42.91, date(2026, 11, 11), {"1001"}, 2, 7) is None
