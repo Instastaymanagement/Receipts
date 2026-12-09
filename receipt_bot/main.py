@@ -38,6 +38,8 @@ RECHECK = {t.strip() for t in os.environ.get("RECHECK_POSTS", "").split(",") if 
 COMPANY_CATEGORIES = {"Software & Subscriptions", "Travel & Vehicle", "Meals", "Office & Admin", "Professional Fees"}
 OVERHEAD_TEXT = re.compile(r"\b(company|business|office|corporate)\s+(expense|cost|purchase)\b|\boverhead\b|\bnot (for )?a property\b", re.I)
 COUNTRY_TEXT = {"USA": re.compile(r"\b(USA|U\.S\.A?|United States)\b"), "Canada": re.compile(r"\b(Canada|Canadian)\b", re.I)}
+# Manual runs can tidy every thread in the lookback window: old warning replies are deleted (see tidy_thread).
+CLEANUP_THREADS = os.environ.get("CLEANUP_THREADS", "").lower() in ("1", "true", "yes")
 SKIP_REPLY = re.compile(r"^\s*(skip|ignore|don'?t log( this| it)?|do not log( this| it)?|not an expense|personal( expense| purchase)?)[.!]?\s*$", re.I)
 
 
@@ -124,6 +126,11 @@ def receipt_label(r: Receipt) -> str:
     return f" (${r.total:,.2f}" + (f", {when:%b} {when.day}" if when else "") + ")"
 
 
+def is_warning_only(text: str) -> bool:
+    """A bot reply that only raises problems (nothing logged in it), so it's clutter once superseded."""
+    return ":warning:" in (text or "") and ":white_check_mark:" not in text
+
+
 def item_url(board_id: int, item_id: str) -> str:
     return f"{MONDAY_ACCOUNT_URL}/boards/{board_id}/pulses/{item_id}"
 
@@ -205,6 +212,8 @@ class Runner:
             print("Error creating monthly boards:", file=sys.stderr)
             traceback.print_exc()
         oldest = (datetime.now(timezone.utc) - timedelta(days=LOOKBACK_DAYS)).timestamp()
+        if CLEANUP_THREADS:
+            self.cleanup_threads(oldest)
         for msg in self.slack.history(self.channel, oldest):
             if msg.get("bot_id") or msg.get("user") == self.slack.bot_user_id or not msg.get("files"):
                 continue
@@ -223,6 +232,7 @@ class Runner:
                     self.slack.react(self.channel, msg["ts"], DONE_REACTION)
                     if warned:
                         self.slack.unreact(self.channel, msg["ts"], WARN_REACTION)
+                    self.tidy_thread(msg["ts"], resolved=True)
                     continue
                 self.process(msg, text, warned, has_new_reply, last_bot_text, human)
             except Exception:
@@ -474,6 +484,7 @@ class Runner:
             self.note_pending(msg, reply, human)
             self.slack.reply(self.channel, ts, reply)
             self.slack.react(self.channel, ts, WARN_REACTION)
+            self.tidy_thread(ts, resolved=False)
         else:
             if not lines and ts in RECHECK and not warned:
                 print(f"Re-checked, nothing missing: {ts}")
@@ -482,6 +493,31 @@ class Runner:
             self.slack.react(self.channel, ts, DONE_REACTION)
             if warned:
                 self.slack.unreact(self.channel, ts, WARN_REACTION)
+            self.tidy_thread(ts, resolved=True)
+
+    def tidy_thread(self, ts: str, resolved: bool) -> None:
+        """Delete the bot's superseded warning replies in a post's thread: all of them once the post is done
+        (the "Logged" replies stay), otherwise every one but the newest. People's replies are never touched."""
+        try:
+            mine = [r for r in self.slack.replies(self.channel, ts)
+                    if r.get("user") == self.slack.bot_user_id and is_warning_only(r.get("text", ""))]
+            mine.sort(key=lambda r: float(r["ts"]))
+            for r in (mine if resolved else mine[:-1]):
+                self.slack.delete(self.channel, r["ts"])
+        except Exception:
+            print(f"Couldn't tidy thread {ts}:", file=sys.stderr)
+            traceback.print_exc()
+
+    def cleanup_threads(self, oldest: float) -> None:
+        """One-off tidy of every receipt post in the lookback window (CLEANUP_THREADS)."""
+        for msg in self.slack.history(self.channel, oldest):
+            if not msg.get("reply_count") or msg.get("bot_id") or msg.get("user") == self.slack.bot_user_id:
+                continue
+            reacted = {r["name"]: r.get("users", []) for r in msg.get("reactions", [])}
+            done = self.slack.bot_user_id in reacted.get(DONE_REACTION, [])
+            warned = self.slack.bot_user_id in reacted.get(WARN_REACTION, [])
+            if done or warned:
+                self.tidy_thread(msg["ts"], resolved=done and not warned)
 
     def split_parts(self, r: Receipt) -> list[Receipt] | None:
         """A statement whose lines are each for a property (e.g. garbage collection for 5 properties),

@@ -88,3 +88,10 @@ def test_pending_from_thread():
                                 date(2026, 11, 27), "L")
     assert got[0]["amounts"] == [419.90, 83.98, 335.92] and got[0]["vendor"] == "Costco"
     assert d.pending_from_thread(old, ["IMG_1.jpg"], date(2026, 11, 27), "L") == []
+
+
+def test_is_warning_only():
+    from receipt_bot.main import is_warning_only
+    assert is_warning_only(":warning: *Costco*: Which property?\nReply in this thread with the fix")
+    assert not is_warning_only(":white_check_mark: Logged to USA: X\n:warning: *Y*: no total")
+    assert not is_warning_only(":white_check_mark: All receipts in this post are now logged.")

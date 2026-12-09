@@ -94,6 +94,8 @@ Accounts the bank sync doesn't cover (Cash, Falis, and Amex 1007 on Canada recei
 
 **Matching statement lines:** if the board already has a line with the same amount, a date within ±3 days, a matching (or blank) account, and no receipt yet, the bot attaches the receipt to that line instead of creating a duplicate.
 
+**Tidy threads.** When the bot replies to a post again, it deletes its own earlier replies that only raised problems: once the post is done, all of them go (the "Logged" replies stay); while it still needs attention, only the newest warning stays. People's replies are never touched. A manual run with `cleanup_threads` does this for every post in the lookback window.
+
 ## One-time setup
 
 ### 1. Slack app
