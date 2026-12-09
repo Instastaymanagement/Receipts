@@ -9,9 +9,10 @@ from zoneinfo import ZoneInfo
 
 from .config import (
     BANK_DAYS_AFTER, BANK_DAYS_BEFORE, BOARDS, CATEGORIES, COL, PROPERTY_ALIASES, SUB_COL, COUNTRIES, DONE_REACTION, DRY_RUN, LOOKBACK_DAYS,
-    MONDAY_ACCOUNT_URL, SWEEP_DAYS, TIMEZONE, WARN_REACTION, env,
+    BANK_SETTLED, MONDAY_ACCOUNT_URL, SWEEP_DAYS, TIMEZONE, WARN_REACTION, env,
 )
-from .bank import BankStatements, account_last4s
+from .bank import BankStatements, account_last4s, linked_bank_ids
+from .diagnose import diagnose, notes_with_issue, pending_from_thread, same_issue
 from .boards import BoardManager, next_month
 import re
 
@@ -45,6 +46,7 @@ class Stats:
     logged: dict = field(default_factory=lambda: {c: 0 for c in COUNTRIES})
     attached: int = 0
     rematched: int = 0  # bank lines put back to Matched, or newly matched to receipts already logged
+    diagnosed: int = 0  # bank lines whose Issue was set or changed
     needs_attention: int = 0
     errors: int = 0
 
@@ -111,7 +113,15 @@ def slack_plain(text: str) -> str:
 
 def problem_body(problem: str) -> str:
     """A problem without its '*Vendor*: ' prefix (Claude names the vendor slightly differently each read)."""
-    return slack_plain(re.sub(r"^\*[^*]*\*:\s*", "", problem))
+    return slack_plain(re.sub(r"^\*[^*]*\*(\s*\([^)]*\))?:\s*", "", problem))
+
+
+def receipt_label(r: Receipt) -> str:
+    """ ($12.34, Nov 26) after the vendor in a warning, so the bank Issue check can find the post later."""
+    if not r.total:
+        return ""
+    when = _date_value(r.receipt_date or "")
+    return f" (${r.total:,.2f}" + (f", {when:%b} {when.day}" if when else "") + ")"
 
 
 def item_url(board_id: int, item_id: str) -> str:
@@ -178,6 +188,7 @@ class Runner:
         self.bank = BankStatements(self.monday)
         self.board_items: dict[int, list[dict]] = {}
         self.stats = Stats()
+        self.pending: list[dict] = []  # receipts posted in Slack but not logged yet (for the bank Issue column)
 
     def items(self, board_id: int) -> list[dict]:
         if board_id not in self.board_items:
@@ -204,6 +215,7 @@ class Runner:
             try:
                 text, has_new_reply, last_bot_text, human = thread_text(self.slack, self.channel, msg)
                 if warned and not has_new_reply and not RETRY_WARNINGS:
+                    self.note_pending(msg, last_bot_text, human)
                     continue  # waiting for someone to reply with the fix
                 last_word = human[-1].get("text", "") if human else msg.get("text", "")
                 if SKIP_REPLY.match(last_word):
@@ -219,6 +231,7 @@ class Runner:
                 print(f"Error on message {msg.get('ts')}:", file=sys.stderr)
                 traceback.print_exc()
         self.sweep_bank()
+        self.diagnose_bank()
         self.post_summary()
 
     def recheck_bank(self, country: str, board_id: int, item: dict) -> bool:
@@ -336,6 +349,63 @@ class Runner:
                             leftovers.append((board_id, item))
             self.pair_leftovers(country, leftovers)
 
+    def note_pending(self, msg: dict, bot_text: str, human: list[dict] | None = None) -> None:
+        """Remember the receipts a warned post is waiting on, so their bank lines say "Receipt in Slack"."""
+        try:
+            names = [f.get("name") or f.get("title") or "" for m in [msg] + (human or []) for f in m.get("files", [])]
+            posted = datetime.fromtimestamp(float(msg["ts"]), TZ).date()
+            found = pending_from_thread(slack_plain(bot_text), names, posted, "")
+            if found:
+                link = self.slack.permalink(self.channel, msg["ts"])
+                for p in found:
+                    p["permalink"] = link
+                self.pending += found
+        except Exception:
+            traceback.print_exc()
+
+    def diagnose_bank(self) -> None:
+        """Every open, posted bank line from the last SWEEP_DAYS gets an Issue label (missing receipt, receipt in
+        Slack, amount differs, duplicate, refund, fee, transfer...) and a one-line explanation in its notes.
+        Lines that are Matched or Not an Expense get the Issue cleared."""
+        today = datetime.now(TZ).date()
+        cutoff = today - timedelta(days=SWEEP_DAYS)
+        for country in COUNTRIES:
+            try:
+                expenses = []
+                for board_id in self.boards.known(country):
+                    for item in self.items(board_id):
+                        cols = item["cols"]
+                        amount = _amount_value(cols.get(COL["amount"], {}).get("text", ""))
+                        when = _date_value(cols.get(COL["date"], {}).get("text", ""))
+                        if amount is None or when is None or when < cutoff - timedelta(days=60):
+                            continue
+                        expenses.append({"id": item["id"], "name": item.get("name") or "", "amount": amount,
+                                         "date": when, "linked": linked_bank_ids(cols.get(COL["notes"], {}).get("text", ""))})
+                out, ins = self.bank.all_lines(country, cutoff, today)
+            except Exception:
+                print(f"Couldn't load data to diagnose {country} bank lines:", file=sys.stderr)
+                traceback.print_exc()
+                continue
+            for money_in, lines in ((False, out), (True, ins)):
+                for line in lines:
+                    try:
+                        self.diagnose_line(country, line, money_in, expenses, out, today)
+                    except Exception:
+                        print(f"Couldn't diagnose bank line {line['id']}:", file=sys.stderr)
+                        traceback.print_exc()
+
+    def diagnose_line(self, country: str, line: dict, money_in: bool, expenses: list[dict], purchases: list[dict],
+                      today: date) -> None:
+        if line["reconciliation"] in BANK_SETTLED or not line["posted"]:
+            if line["issue"]:
+                self.bank.set_issue(country, line, None, notes_with_issue(line["notes"], None, "", today))
+            return
+        label, detail = diagnose(line, money_in, expenses, self.pending, same_merchant, purchases)
+        if line["issue"] == label and same_issue(line["notes"], label, detail):
+            return
+        self.bank.set_issue(country, line, label, notes_with_issue(line["notes"], label, detail, today))
+        self.stats.diagnosed += 1
+
     def process(self, msg: dict, text: str, warned: bool, has_new_reply: bool, last_bot_text: str = "",
                 human: list[dict] | None = None) -> None:
         ts = msg["ts"]
@@ -378,7 +448,7 @@ class Runner:
                 except Duplicate as d:
                     dups.append(f"*{receipt.vendor or 'Receipt'}* ({d})")
                 except Problem as p:
-                    problems.append(f"*{receipt.vendor or 'Receipt'}*: {p}")
+                    problems.append(f"*{receipt.vendor or 'Receipt'}*{receipt_label(receipt)}: {p}")
 
         lines = [line for line in lines if line]  # None = logged on an earlier run
         problems = list(dict.fromkeys(problems))  # split parts can hit the same problem
@@ -390,11 +460,18 @@ class Runner:
         if problems:
             self.stats.needs_attention += 1
             told = slack_plain(last_bot_text)
-            if warned and not has_new_reply and not logged and all(problem_body(p) in told for p in problems):
+            fresh = "\n".join(f":warning: {p}" for p in problems)
+            # An older warning without the receipt's amount is said again once with it, so the bank Issue check can
+            # point the bank line at this thread on later nights.
+            has_amounts = all(not re.search(r"\(\$[\d,]+\.\d\d", p) or re.search(r"\(\$[\d,]+\.\d\d", told)
+                              for p in problems)
+            if warned and not has_new_reply and not logged and has_amounts and all(problem_body(p) in told for p in problems):
                 print(f"Still needs attention, already told the thread: {ts}")
+                self.note_pending(msg, fresh, human)
                 return  # retry run with nothing new: don't repeat the same warning
             reply = "\n".join(lines + [f":warning: {p}" for p in problems])
             reply += "\nReply in this thread with the fix and I'll pick it up on the next nightly run."
+            self.note_pending(msg, reply, human)
             self.slack.reply(self.channel, ts, reply)
             self.slack.react(self.channel, ts, WARN_REACTION)
         else:
@@ -587,7 +664,7 @@ class Runner:
                     bank = group.bank  # the whole statement's bank line, found for an earlier part
                 else:
                     bank = self.bank.find(country, group.total if group else r.total, when, account,
-                                          month if moved else None)
+                                          month if moved else None, charges=None if group else r.card_charges)
                     if group:
                         group.searched, group.bank = True, bank
             except Exception:
@@ -770,6 +847,7 @@ class Runner:
     def post_summary(self) -> None:
         s = self.stats
         total = sum(s.logged.values()) + s.attached
+        print(f"Bank Issue column: {s.diagnosed} line(s) labelled or updated; {len(self.pending)} receipt(s) waiting in Slack")
         if self.boards.created:
             self.slack.post(self.channel, "Created new expense board(s) on Monday: " + ", ".join(self.boards.created))
         if not (total or s.rematched or s.needs_attention or s.errors):

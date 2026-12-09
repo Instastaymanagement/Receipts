@@ -144,7 +144,8 @@ class BankStatements:
         cfg = BANK[country]
         out, credits = [], []
         for item in self.monday.board_items(board_id, [cfg["date"], cfg["account"], cfg["money_out"], cfg["money_in"],
-                                                       cfg["reconciliation"], cfg["bank_status"], cfg["notes"]]):
+                                                       cfg["reconciliation"], cfg["bank_status"], cfg["notes"],
+                                                       cfg["issue"]]):
             cols = item["cols"]
             try:
                 when = date.fromisoformat(cols.get(cfg["date"], {}).get("text", "")[:10])
@@ -156,6 +157,8 @@ class BankStatements:
                 "last4": last4(account_text), "account_text": account_text,
                 "reconciliation": cols.get(cfg["reconciliation"], {}).get("text", ""),
                 "posted": cols.get(cfg["bank_status"], {}).get("text", "") != "Pending",
+                "bank_status": cols.get(cfg["bank_status"], {}).get("text", ""),
+                "issue": cols.get(cfg["issue"], {}).get("text", ""),
                 "notes": cols.get(cfg["notes"], {}).get("text", ""),
             }
             money_out = _amount(cols.get(cfg["money_out"], {}).get("text", ""))
@@ -193,7 +196,7 @@ class BankStatements:
         return BankMatch([credit], BANK_ACCOUNTS[country].get(credit["last4"]), original)
 
     def find(self, country: str, total: float, when: date, account: str | None,
-             paid_month: str | None = None, late: bool = True) -> BankMatch | None:
+             paid_month: str | None = None, late: bool = True, charges: list[float] | None = None) -> BankMatch | None:
         """The bank line(s) that paid this receipt. paid_month: the receipt was booked to the month
         it was paid in, so look anywhere in that month's bank board. late=False: don't look for a bill
         paid up to BANK_DAYS_LATE later (the sweep, where a recurring bill would grab next month's line)."""
@@ -209,7 +212,7 @@ class BankStatements:
                                     any_date=True)
         else:
             found = find_bank_match(open_rows(months_around(when)), total, when, last4s, BANK_DAYS_BEFORE,
-                                    BANK_DAYS_AFTER)
+                                    BANK_DAYS_AFTER, charges=charges)
             if not found and late:
                 # Paid later (bills, invoices): one line for the full amount, up to BANK_DAYS_LATE after.
                 found = find_bank_match(open_rows(months_around(when, BANK_DAYS_LATE)), total, when, last4s,
@@ -278,6 +281,22 @@ class BankStatements:
         return [r for m in months_around(start, (end - start).days) for r in self.rows(country, m)
                 if start <= r["date"] <= end and r["posted"] and r["reconciliation"] not in BANK_SETTLED
                 and r["id"] not in self.used]
+
+    def all_lines(self, country: str, start: date, end: date) -> tuple[list[dict], list[dict]]:
+        """Every Money Out and Money In line dated start..end, whatever its status."""
+        months = months_around(start, (end - start).days)
+        out = [r for m in months for r in self.rows(country, m) if start <= r["date"] <= end]
+        ins = [r for m in months for r in self.credits(country, m) if start <= r["date"] <= end]
+        return out, ins
+
+    def set_issue(self, country: str, row: dict, label: str | None, notes: str) -> None:
+        """Write the Issue label (None clears it) and notes on a bank line."""
+        cfg = BANK[country]
+        self.monday.update_item(row["board_id"], row["id"], {
+            cfg["issue"]: {"label": label} if label else None,
+            cfg["notes"]: {"text": notes},
+        })
+        row["issue"], row["notes"] = label or "", notes
 
     def match_for(self, country: str, line: dict) -> BankMatch:
         return BankMatch([line], BANK_ACCOUNTS[country].get(line["last4"]))

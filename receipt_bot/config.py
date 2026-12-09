@@ -60,12 +60,12 @@ BANK = {
     "USA": {
         "plaid_id": "text_mm8b35gj", "date": "date_mm8bn1ns", "account": "dropdown_mm8br48e",
         "money_out": "numeric_mm8bjz34", "money_in": "numeric_mm8bq5h1", "reconciliation": "color_mm8bvyje",
-        "bank_status": "color_mm8bwq12", "notes": "long_text_mm8b7zfz",
+        "bank_status": "color_mm8bwq12", "notes": "long_text_mm8b7zfz", "issue": "issue",
     },
     "Canada": {
         "plaid_id": "text_mm8b5gtg", "date": "date_mm8byjx3", "account": "dropdown_mm8bb8ky",
         "money_out": "numeric_mm8bx64x", "money_in": "numeric_mm8bn387", "reconciliation": "color_mm8bt0rf",
-        "bank_status": "color_mm8ben25", "notes": "long_text_mm8bdywe",
+        "bank_status": "color_mm8ben25", "notes": "long_text_mm8bdywe", "issue": "issue",
     },
 }
 # Last 4 digits of each synced bank account -> the expense board's Account label.

@@ -52,7 +52,7 @@ Post the receipt photo or PDF in the channel, ideally with the property name in 
 | Statement Ref | `slack:<message ts>:<file #>` (prevents double entry) |
 | Notes | Poster, message, Slack link, Claude's description, and anything to double-check |
 
-**Checking the bank statements:** before logging, the bot looks on the *Bank Statements* boards (filled from the banks by the bank sync) for the line that paid the receipt: same amount, dated from 2 days before to 7 days after the receipt, on the receipt's account if it's known. When a receipt was booked to the month it was paid in, it looks anywhere in that month. Costco and Amazon often charge one order as several lines, so 2–4 lines from the same store on the same account that add up to the total also count. If nothing fits that window, one line for the full amount up to 45 days later still counts, as long as it's the only one (bills and invoices are often paid the next month). When exactly one answer fits:
+**Checking the bank statements:** before logging, the bot looks on the *Bank Statements* boards (filled from the banks by the bank sync) for the line that paid the receipt: same amount, dated from 2 days before to 7 days after the receipt, on the receipt's account if it's known. When a receipt was booked to the month it was paid in, it looks anywhere in that month. Costco and Amazon often charge one order as several lines, so 2–6 lines from the same store on the same account that add up to the total also count. When the receipt prints the separate card charges (Amazon's "Credit Card transactions" list), the bot looks for exactly those amounts. If nothing fits that window, one line for the full amount up to 45 days later still counts, as long as it's the only one (bills and invoices are often paid the next month). When exactly one answer fits:
 - **the receipt is booked to the month the bank paid it**, e.g. a bill dated Sep 28 and paid Oct 19 goes on the October board with Owner Report Month = October. The receipt's own date stays in the Date column, and the Notes say it was moved. Nobody needs to reply "paid in October" for these. An explicit "paid in <month>" reply still wins,
 - the Account is filled in from the bank line if the receipt didn't show it (e.g. an e-Transfer from BMO Chequing 9640),
 - the Notes say which bank line paid it, and
@@ -69,6 +69,24 @@ After that it tries two cases the one-by-one check can't settle:
 - **one payment, several receipts:** a bank line that equals 2–4 receipts from the same merchant (e.g. three Booking.com invoices paid in one $486.38 payment) is matched to all of them.
 
 The nightly summary counts these as "bank line(s) matched to receipts already logged".
+
+**Why a bank line isn't matched.** Last, the bot gives every posted bank line from the last `SWEEP_DAYS` days that isn't *Matched* or *Not an Expense* a label in the bank board's **Issue** column, and one line in its notes starting `Issue (date):` that says what to do. The labels, checked in this order:
+
+| Issue | Meaning |
+|---|---|
+| Dropped by bank | the bank feed removed the transaction |
+| Tax payment | GST/HST, federal tax and similar payments |
+| Income / deposit | money in: booking payouts, cashback, deposits |
+| Card payment / transfer | paying a card or moving money between the company's own accounts |
+| Bank fee / interest | interest, monthly/plan/foreign-transaction fees |
+| Receipt in Slack, not logged | a post in #expense-receipts has this amount but is waiting on an answer (the note links the thread and says the question) |
+| Possible receipt, check | an expense with this amount exists but the bot couldn't pair it (account/date/store off) |
+| Possible duplicate charge | the only receipt for this amount from this store is already matched to another bank line |
+| Amount differs | a receipt from the same store within 10 days is within 30% of the charge (tip, tax, wrong receipt) |
+| Refund, no refund receipt | money back from a store with no refund receipt logged |
+| Missing receipt | nothing on the expense boards or in Slack for this charge |
+
+The label is rewritten only when it changes, and cleared once the line is *Matched* or *Not an Expense*. Slack warnings now show the receipt's amount and date (`*Costco* ($238.97, Nov 26): …`) so the check can link a bank line to the post. A post warned before this change gets its warning repeated once with the amount, the next time it's re-checked.
 
 **Company expenses.** A receipt with no property in the post, file name or shipping address is logged as *Company / Overhead* when its category is a company cost (Software & Subscriptions, Travel & Vehicle, Meals, Office & Admin, Professional Fees), instead of asking which property. Supplies, repairs, furnishings and the like still ask.
 
@@ -130,6 +148,7 @@ pytest -q
 - `receipt_bot/extractor.py`: Claude prompt and output fields
 - `receipt_bot/matching.py`: account lookup, duplicate and statement-line matching
 - `receipt_bot/bank.py`: reads the Bank Statements boards to find the line that paid each receipt
+- `receipt_bot/diagnose.py`: the rules behind the bank boards' Issue column
 - `receipt_bot/schedule.py`: 9 pm Toronto check (handles daylight saving)
 - `receipt_bot/config.py`: column IDs, account and category labels
 - `receipt_bot/boards.py`: finds or creates each month's board
