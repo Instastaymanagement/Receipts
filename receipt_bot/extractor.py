@@ -19,7 +19,7 @@ class LineItem(BaseModel):
     name: str = Field(description="Item as a person would describe it, e.g. 'Washable hallway runner rug 2x8 ft'. Expand cryptic receipt abbreviations where you can.")
     quantity: float | None = Field(description="Quantity, or null if not shown.")
     price: float | None = Field(description="Line total for this item before tax (quantity x unit price, after any line discount), or null if not shown.")
-    property_id: str | None = Field(default=None, description="Property this line is for, matched to the list, when the receipt itself assigns lines to properties (e.g. a 'Property' column on a contractor or payment statement covering several properties). Null otherwise.")
+    property_id: str | None = Field(default=None, description="Property this line is for, matched to the list, when the receipt itself assigns lines to properties (e.g. a 'Property' column on a contractor or payment statement, whether it lists one property or several). Null otherwise.")
 
 
 class Receipt(BaseModel):

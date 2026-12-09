@@ -74,6 +74,16 @@ class Slack:
             return
         self._call("chat.postMessage", channel=channel, thread_ts=thread_ts, text=text, unfurl_links=False)
 
+    def delete(self, channel: str, ts: str) -> None:
+        """Delete one of the bot's own messages."""
+        if self.dry_run:
+            print(f"[dry-run] delete {ts}")
+            return
+        try:
+            self._call("chat.delete", channel=channel, ts=ts)
+        except SlackError as e:
+            print(f"Couldn't delete message {ts}: {e}")
+
     def post(self, channel: str, text: str) -> None:
         if self.dry_run:
             print(f"[dry-run] post: {text}")
