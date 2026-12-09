@@ -196,7 +196,7 @@ class BankStatements:
         return BankMatch([credit], BANK_ACCOUNTS[country].get(credit["last4"]), original)
 
     def find(self, country: str, total: float, when: date, account: str | None,
-             paid_month: str | None = None, late: bool = True) -> BankMatch | None:
+             paid_month: str | None = None, late: bool = True, charges: list[float] | None = None) -> BankMatch | None:
         """The bank line(s) that paid this receipt. paid_month: the receipt was booked to the month
         it was paid in, so look anywhere in that month's bank board. late=False: don't look for a bill
         paid up to BANK_DAYS_LATE later (the sweep, where a recurring bill would grab next month's line)."""
@@ -212,7 +212,7 @@ class BankStatements:
                                     any_date=True)
         else:
             found = find_bank_match(open_rows(months_around(when)), total, when, last4s, BANK_DAYS_BEFORE,
-                                    BANK_DAYS_AFTER)
+                                    BANK_DAYS_AFTER, charges=charges)
             if not found and late:
                 # Paid later (bills, invoices): one line for the full amount, up to BANK_DAYS_LATE after.
                 found = find_bank_match(open_rows(months_around(when, BANK_DAYS_LATE)), total, when, last4s,

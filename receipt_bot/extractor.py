@@ -37,6 +37,7 @@ class Receipt(BaseModel):
     tax: float | None = Field(description="Sales tax / HST included in the total. 0 if none shown, null if unclear.")
     currency: Literal["USD", "CAD", "OTHER"] | None
     card_last4: str | None = Field(description="Last 4 digits of the card used, if printed on the receipt.")
+    card_charges: list[float] = Field(default_factory=list, description="When the receipt lists the order as several separate card charges (e.g. Amazon's 'Credit Card transactions' section: 'American Express ending in 1001: November 22, 2026: CAD 13.44', one line per charge), every charge amount in order. Empty if it shows a single payment.")
     country: Literal["USA", "Canada"] | None = Field(description="Country of the matched property.")
     message_property_id: str | None = Field(description="Property named in the Slack message/thread, matched to the list. Null if the post names none or it can't be matched confidently.")
     label_text: str | None = Field(description="Property name/hint found in the attachment's FILE NAME or in a PO / reference / job / order-note field on the receipt (e.g. 'Thistledown', 'Sarnia'). Null if none.")

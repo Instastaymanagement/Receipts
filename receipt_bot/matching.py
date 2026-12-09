@@ -199,17 +199,19 @@ def is_fee_line(name: str) -> bool:
 
 def find_bank_match(rows: list[dict], total: float, when: date, last4s: set[str] | None,
                     days_before: int, days_after: int, any_date: bool = False,
-                    strict: bool = False) -> list[dict] | None:
+                    strict: bool = False, charges: list[float] | None = None) -> list[dict] | None:
     """The bank line(s) that paid a receipt, or None if there isn't exactly one answer.
 
     rows: open Money Out lines from the Bank Statements boards, each {id, name, date, amount, last4, ...}.
     last4s: the accounts the receipt could have been paid from (None = any synced account).
     A line counts when it's dated days_before before to days_after after the receipt (anywhere in
     the rows when any_date, i.e. the receipt was booked to the month it was paid). One line for the
-    whole amount wins; otherwise 2-4 lines from the same merchant on the same account that add up to
+    whole amount wins; otherwise 2-6 lines from the same merchant on the same account that add up to
     it (Costco/Amazon charge each shipment separately), or a bill plus the payment processor's fee line
     charged on the same account within a day of it (Enbridge $64.20 + KUBRA fee $1.12 = $65.32).
     strict: only a single line, and only if it's the only one for that amount (no closest-date pick, no splits).
+    charges: the separate card charges printed on the receipt (Amazon's "Credit Card transactions"); when they add
+    up to the total, each must be its own line on one account and merchant, with exactly one way to pick them.
     """
     def fits(row):
         if last4s is not None and row["last4"] not in last4s:
@@ -231,12 +233,16 @@ def find_bank_match(rows: list[dict], total: float, when: date, last4s: set[str]
     for r in pool:
         if r["amount"] < total:
             groups.setdefault((r["last4"], _merchant(r["name"])), []).append(r)
+    if charges and len(charges) > 1 and abs(sum(charges) - total) <= 0.01:
+        picked = _pick_charges(groups, charges)
+        if picked:
+            return picked
     found = []
     for lines in groups.values():
         lines = sorted(lines, key=lambda r: r["date"])[:12]  # keeps the search small
-        for size in (2, 3, 4):
+        for size in (2, 3, 4, 5, 6):
             for combo in combinations(lines, size):
-                if abs(sum(r["amount"] for r in combo) - total) <= 0.01:
+                if abs(sum(r["amount"] for r in combo) - total) < 0.005:  # split parts add up to the cent
                     found.append(list(combo))
                     if len(found) > 1:
                         return None
@@ -251,6 +257,25 @@ def find_bank_match(rows: list[dict], total: float, when: date, last4s: set[str]
                     if len(found) > 1:
                         return None
     return found[0] if found else None
+
+
+def _pick_charges(groups: dict[tuple, list[dict]], charges: list[float]) -> list[dict] | None:
+    """One line per printed charge, all on one account and merchant. None unless exactly one group can supply
+    them and, within it, every charge amount has exactly as many lines as the receipt lists (no ties to break)."""
+    need: dict[float, int] = {}
+    for c in charges:
+        need[round(c, 2)] = need.get(round(c, 2), 0) + 1
+    answers = []
+    for lines in groups.values():
+        chosen = []
+        for amt, n in need.items():
+            hits = [r for r in lines if abs(r["amount"] - amt) <= 0.005]
+            if len(hits) != n:
+                break
+            chosen += hits
+        else:
+            answers.append(chosen)
+    return sorted(answers[0], key=lambda r: r["date"]) if len(answers) == 1 else None
 
 
 def find_refund_original(purchases: list[dict], credit: dict, max_days: int) -> dict | None:

@@ -664,7 +664,7 @@ class Runner:
                     bank = group.bank  # the whole statement's bank line, found for an earlier part
                 else:
                     bank = self.bank.find(country, group.total if group else r.total, when, account,
-                                          month if moved else None)
+                                          month if moved else None, charges=None if group else r.card_charges)
                     if group:
                         group.searched, group.bank = True, bank
             except Exception:

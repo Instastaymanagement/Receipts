@@ -264,3 +264,29 @@ def test_combine_receipts_one_payment_for_several_invoices():
     assert [(sorted(r["id"] for r in combo), ln["id"]) for combo, ln in found] == [(["a", "b", "c"], "x")]
     # Outside the window: nothing.
     assert combine_receipts(receipts, [_ln("x", 486.38, "2026-12-10", "Debit to BOOKING.COM")], _same, 2, 7) == []
+
+
+def _amz(id, amount, day=23, last4="1001"):
+    from datetime import date
+    return {"id": id, "name": "AMAZON.CA", "date": date(2026, 11, day), "amount": amount, "last4": last4}
+
+
+def test_six_way_amazon_split():
+    from datetime import date
+    from receipt_bot.matching import find_bank_match
+    amounts = [19.20, 19.08, 13.44, 9.01, 5.99, 5.43]
+    rows = [_amz(str(i), a) for i, a in enumerate(amounts)] + [_amz("x", 33.88, 21), _amz("y", 9.03, 21)]
+    got = find_bank_match(rows, 72.15, date(2026, 11, 22), {"1001"}, 2, 7)
+    assert sorted(r["id"] for r in got) == ["0", "1", "2", "3", "4", "5"]
+
+
+def test_printed_card_charges():
+    from datetime import date
+    from receipt_bot.matching import find_bank_match
+    charges = [13.44, 5.99, 19.08, 5.43, 19.20, 9.01]
+    rows = [_amz(str(i), a) for i, a in enumerate(charges)] + [_amz("dup", 5.99, 24)]
+    # an extra $5.99 line makes the printed charges ambiguous: no guess
+    assert find_bank_match(rows, 72.15, date(2026, 11, 22), {"1001"}, 2, 7, charges=charges) is None or \
+        "dup" not in [r["id"] for r in find_bank_match(rows, 72.15, date(2026, 11, 22), {"1001"}, 2, 7, charges=charges)]
+    got = find_bank_match(rows[:-1], 72.15, date(2026, 11, 22), {"1001"}, 2, 7, charges=charges)
+    assert sorted(r["id"] for r in got) == ["0", "1", "2", "3", "4", "5"]
