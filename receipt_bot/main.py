@@ -36,7 +36,11 @@ RECHECK = {t.strip() for t in os.environ.get("RECHECK_POSTS", "").split(",") if 
 # Categories that are a company cost when the receipt names no property (software, travel, meals, office,
 # professional fees): logged as Company / Overhead instead of asking which property.
 COMPANY_CATEGORIES = {"Software & Subscriptions", "Travel & Vehicle", "Meals", "Office & Admin", "Professional Fees"}
-OVERHEAD_TEXT = re.compile(r"\b(company|business|office|corporate)\s+(expense|cost|purchase)\b|\boverhead\b|\bnot (for )?a property\b", re.I)
+OVERHEAD_TEXT = re.compile(r"\b(company|business|office|corporate)\s+(expense|cost|purchase)\b|\boverhead\b|\bnot (for )?a property\b"
+                           r"|^\s*(for\s+)?(instastay|w\s*&\s*m)(\s+(holdings|ltd|inc|company))?\s*[.!]?\s*$", re.I | re.M)
+COMPANY_REPLY = re.compile(r"^\s*(for\s+)?(instastay|w\s*&\s*m)(\s+(holdings|ltd|inc|company))?\s*[.!]?\s*$", re.I | re.M)
+# Properties Master group holding the company itself (Instastay / W&M), which company costs are assigned to.
+COMPANY_GROUP = "company"
 COUNTRY_TEXT = {"USA": re.compile(r"\b(USA|U\.S\.A?|United States)\b"), "Canada": re.compile(r"\b(Canada|Canadian)\b", re.I)}
 # Manual runs can tidy every thread in the lookback window: old warning replies are deleted (see tidy_thread).
 CLEANUP_THREADS = os.environ.get("CLEANUP_THREADS", "").lower() in ("1", "true", "yes")
@@ -190,6 +194,10 @@ class Runner:
         for p in self.properties:
             p["aliases"] += PROPERTY_ALIASES.get(p["country"], {}).get(p["name"], [])
         self.props_by_id = {p["id"]: p for p in self.properties}
+        # The company itself (Instastay in Canada, W&M in the USA) sits in a "Company" group on Properties Master.
+        # Company costs (overhead, fuel, donations) are assigned to it; it's never matched from a receipt's address.
+        self.company = {p["country"]: p for p in self.properties if p["area"].strip().lower() == COMPANY_GROUP}
+        self.properties = [p for p in self.properties if p["area"].strip().lower() != COMPANY_GROUP]
         self.extractor = Extractor(env("ANTHROPIC_API_KEY"), self.properties)
         self.boards = BoardManager(self.monday, dry_run=DRY_RUN)
         self.bank = BankStatements(self.monday)
@@ -652,6 +660,11 @@ class Runner:
                 by_bank = []
             if len(by_bank) == 1:
                 country_hint = by_bank[0]
+        if not prop_id and not group:
+            # A reply naming the company ("W&M", "Instastay") also says which country it is.
+            named = COMPANY_REPLY.search(text)
+            if named:
+                country_hint = "USA" if "&" in named.group(0) else "Canada"
         overhead = r.is_overhead or (not prop_id and not group and bool(OVERHEAD_TEXT.search(text)))
         by_category = not overhead and not prop_id and not group and r.category in COMPANY_CATEGORIES
         overhead = overhead or by_category
@@ -674,6 +687,9 @@ class Runner:
             raise Problem("Got it, a company expense. Is it for Canada or the USA? Reply with the country and I'll log it.")
         else:
             raise Problem(prop_problem)
+        if not prop and country in self.company:
+            # Company costs go to the company's own entry (Instastay for Canada, W&M for the USA).
+            prop = self.company[country]
         # Refunds are logged as negative amounts, so they reduce the month's expenses.
         amount = -r.total if r.is_refund else r.total
 
