@@ -27,7 +27,7 @@ Post the receipt photo or PDF in the channel, ideally with the property name in 
 - **Nicknames:** add the team's own names for a property (e.g. "Princess" = 948 Princess) to `property_aliases.json`. The bot then treats them as a definite match.
 - Several photos of the same receipt in one post are fine. So are several different receipts in one post.
 - **Statements covering several properties** (e.g. a garbage-collection or cleaning statement with a property on each line): if the post doesn't name one property, the bot logs one expense line per property, with that property's amount (tax shared by line value). They share one bank match for the statement's total. If the lines don't add up to the total or a line has no property, it asks in Slack instead.
-- For costs that aren't tied to one property, write `Property: Overhead USA` or `Property: Overhead Canada`.
+- For costs that aren't tied to one property, write `Property: Overhead USA` or `Property: Overhead Canada`, or just reply `W&M` (USA company) or `Instastay` (Canada company).
 - **Donations** (mosques, charities, sponsorships) are logged as company charity: category *Donations*, no property. No need to name one. If the receipt doesn't show the currency, the bot asks whether it's Canada or USA.
 - **Refunds** (Amazon returns, credit notes) are logged as negative amounts, so they reduce the month's expenses, and get Review Status *Needs Review* so someone checks them. If the refund's credit is on the bank statement and the purchase it refunds (same store, same account, within 90 days) is already *Matched*, the credit line is marked *Matched* too.
 - **Fuel** (Costco Gas, Petro-Canada, Esso, Shell...) is an InstaStay company expense: category *Travel & Vehicle*, no property. No need to name one. Natural gas bills (Enbridge) still go to their property.
@@ -88,7 +88,7 @@ The nightly summary counts these as "bank line(s) matched to receipts already lo
 
 The label is rewritten only when it changes, and cleared once the line is *Matched* or *Not an Expense*. Slack warnings now show the receipt's amount and date (`*Costco* ($238.97, Nov 26): …`) so the check can link a bank line to the post. A post warned before this change gets its warning repeated once with the amount, the next time it's re-checked.
 
-**Company expenses.** A receipt with no property in the post, file name or shipping address is logged as *Company / Overhead* when its category is a company cost (Software & Subscriptions, Travel & Vehicle, Meals, Office & Admin, Professional Fees), instead of asking which property. Supplies, repairs, furnishings and the like still ask.
+**Company expenses.** A receipt with no property in the post, file name or shipping address is logged as *Company / Overhead* when its category is a company cost (Software & Subscriptions, Travel & Vehicle, Meals, Office & Admin, Professional Fees), instead of asking which property. Company costs (overhead, fuel, donations) are assigned to the company's own entry in the *Company* group on Properties Master: **W&M** for the USA and **Instastay** for Canada. That entry is never matched from a shipping address. Supplies, repairs, furnishings and the like still ask.
 
 Accounts the bank sync doesn't cover (Cash, Falis, and Amex 1007 on Canada receipts) aren't checked. `BANK_ACCOUNTS` in `config.py` maps each synced account to its Account label.
 
