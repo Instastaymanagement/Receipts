@@ -22,7 +22,6 @@ from .matching import (
     resolve_account, resolve_property,
 )
 from .monday_api import Monday
-from .schedule import should_run
 from .slack_api import Slack
 
 TZ = ZoneInfo(TIMEZONE)
@@ -923,9 +922,6 @@ class Runner:
 
 
 def main() -> None:
-    if not should_run(os.environ.get("GITHUB_EVENT_NAME", ""), os.environ.get("SCHEDULE", "")):
-        print("Not 9 pm in Toronto for this trigger; skipping.")
-        return
     runner = Runner()
     runner.run()
     if runner.stats.errors:
