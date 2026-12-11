@@ -19,7 +19,7 @@ import re
 from .extractor import IMAGE_TYPES, MAX_IMAGE_BYTES, TEXT_TYPES, Extractor, Receipt
 from .matching import (
     already_logged, booking_month, combine_receipts, is_fee_line, pair_identical, file_logged, split_by_property, split_logged, find_duplicate, find_statement_match,
-    resolve_account, resolve_property,
+    resolve_account, resolve_property, same_merchant,
 )
 from .monday_api import Monday
 from .slack_api import Slack
@@ -50,6 +50,7 @@ SKIP_REPLY = re.compile(r"^\s*(skip|ignore|don'?t log( this| it)?|do not log( th
 class Stats:
     logged: dict = field(default_factory=lambda: {c: 0 for c in COUNTRIES})
     attached: int = 0
+    cancelled: int = 0  # cancelled/returned transfers settled against the line they cancel
     rematched: int = 0  # bank lines put back to Matched, or newly matched to receipts already logged
     diagnosed: int = 0  # bank lines whose Issue was set or changed
     needs_attention: int = 0
@@ -81,14 +82,6 @@ class Duplicate(Exception):
 
 class Problem(Exception):
     """Something the poster needs to fix. Shown in the Slack thread."""
-
-
-def same_merchant(vendor: str, merchant: str) -> bool:
-    """Loose match between the receipt's vendor and a card statement's merchant text ("Bud Shawson" vs
-    "BVD SHAWSON MISSISSAUGA", "Petro-Canada" vs "PETRO-CANADA 00409 LONDON"): a shared word of 4+ letters."""
-    words = lambda t: {w for w in re.findall(r"[a-z]{4,}", t.lower()) if w not in {"store", "inc", "ltd", "the", "canada", "online"}}
-    v, m = words(vendor), words(merchant)
-    return bool(v & m) or any(a in b or b in a for a in v for b in m if min(len(a), len(b)) >= 5)
 
 
 def _amount_value(text: str) -> float | None:
@@ -261,8 +254,8 @@ class Runner:
             cols = item["cols"]
             amount = _amount_value(cols.get(COL["amount"], {}).get("text", ""))
             when = _date_value(cols.get(COL["date"], {}).get("text", ""))
-            if amount is None or amount <= 0 or when is None:
-                return True  # refunds and undated lines are left to a person
+            if amount is None or amount == 0 or when is None:
+                return True  # undated lines are left to a person
             notes = cols.get(COL["notes"], {}).get("text", "")
             vendor = item.get("name") or "Receipt"
             today = datetime.now(TZ).date()
@@ -275,7 +268,14 @@ class Runner:
             account = cols.get(COL["account"], {}).get("text", "") or None
             # Only lines near the receipt date from the same merchant (or its processor's fee line): this runs
             # over every receipt, so a same-amount line from another store or a later month must not count.
-            bank = self.bank.find(country, amount, when, account, late=False)
+            if amount < 0:
+                # A refund: the store's credit line for exactly this amount.
+                bank = self.bank.find_refund(country, -amount, when, account, vendor=vendor)
+                if not bank:
+                    return True  # left to a person (diagnose labels the credit)
+                self.link_bank(country, board_id, item, bank)
+                return True
+            bank = self.bank.find(country, amount, when, account, late=False, vendor=vendor)
             if not bank or not all(same_merchant(vendor, r["name"]) or is_fee_line(r["name"]) for r in bank.rows):
                 return False
             self.link_bank(country, board_id, item, bank)
@@ -343,8 +343,13 @@ class Runner:
         """Every night: receipts logged in the last SWEEP_DAYS whose bank line isn't Matched (knocked off by
         the bank feed, or never paired) get re-checked, so the bank boards don't show Needs Review for
         charges that already have a receipt."""
-        cutoff = datetime.now(TZ).date() - timedelta(days=SWEEP_DAYS)
+        today = datetime.now(TZ).date()
+        cutoff = today - timedelta(days=SWEEP_DAYS)
         for country in COUNTRIES:
+            try:
+                self.stats.cancelled += self.bank.settle_cancelled(country, cutoff, today, today)
+            except Exception:
+                traceback.print_exc()
             leftovers: list[tuple[int, dict]] = []
             try:
                 boards = self.boards.known(country)
@@ -358,6 +363,8 @@ class Runner:
                     print(f"Couldn't read expense board {board_id}:", file=sys.stderr)
                     traceback.print_exc()
                     continue
+                # Oldest first, so each monthly bill claims its own payment before the next month's bill looks.
+                items = sorted(items, key=lambda it: _date_value(it["cols"].get(COL["date"], {}).get("text", "")) or date.max)
                 for item in items:
                     cols = item["cols"]
                     when = _date_value(cols.get(COL["date"], {}).get("text", ""))
@@ -713,13 +720,14 @@ class Runner:
         if r.currency in (None, expected_currency):
             try:
                 if r.is_refund:
-                    # The refund's credit line, matched only when the purchase it refunds is already matched.
-                    bank = self.bank.find_refund(country, r.total, when, account)
+                    # The refund's credit line: the only open credit for this amount from the same store.
+                    bank = self.bank.find_refund(country, r.total, when, account, vendor=r.vendor)
                 elif group and group.searched:
                     bank = group.bank  # the whole statement's bank line, found for an earlier part
                 else:
                     bank = self.bank.find(country, group.total if group else r.total, when, account,
-                                          month if moved else None, charges=None if group else r.card_charges)
+                                          month if moved else None, charges=None if group else r.card_charges,
+                                          vendor=r.vendor)
                     if group:
                         group.searched, group.bank = True, bank
             except Exception:
@@ -902,7 +910,8 @@ class Runner:
     def post_summary(self) -> None:
         s = self.stats
         total = sum(s.logged.values()) + s.attached
-        print(f"Bank Issue column: {s.diagnosed} line(s) labelled or updated; {len(self.pending)} receipt(s) waiting in Slack")
+        print(f"Bank Issue column: {s.diagnosed} line(s) labelled or updated; {len(self.pending)} receipt(s) waiting in Slack; "
+              f"{s.cancelled} cancelled transfer(s) settled")
         if self.boards.created:
             self.slack.post(self.channel, "Created new expense board(s) on Monday: " + ", ".join(self.boards.created))
         if not (total or s.rematched or s.needs_attention or s.errors):

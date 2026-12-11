@@ -11,7 +11,7 @@ from typing import Callable
 MISSING = "Missing receipt"
 IN_SLACK = "Receipt in Slack, not logged"
 AMOUNT_DIFFERS = "Amount differs"
-DUPLICATE = "Possible duplicate charge"
+DUPLICATE = "Repeat charge, needs receipt"
 CHECK = "Possible receipt, check"
 REFUND = "Refund, no refund receipt"
 FEE = "Bank fee / interest"
@@ -117,9 +117,10 @@ def diagnose(line: dict, money_in: bool, expenses: list[dict], pending: list[dic
                        f"automatically (account or date doesn't line up). If it's the same purchase, set this line to Matched.")
     if exact_shop:
         e = exact_shop[0]
-        return DUPLICATE, (f"The only {_money(amount)} receipt from this store, {_expense_ref(e)}, is already matched to "
-                           f"bank item {', '.join(e['linked'])}. If this is a second purchase, post its receipt; "
-                           f"if you were charged twice, ask the store for a refund.")
+        return DUPLICATE, (f"Another {_money(amount)} charge from this store; its receipt {_expense_ref(e)} is already matched "
+                           f"to bank item {', '.join(e['linked'])}. This is a separate charge (next month's bill, a repeat "
+                           f"order or another installment), so it needs its own receipt. Only if it's really the same "
+                           f"purchase charged twice, ask the store for a refund.")
     other = [e for e in exact if not e["linked"] and _within(e["date"], when, 7, 7)]
     if other:
         return CHECK, (f"Receipt {_expense_ref(other[0])} has the same amount but a different store name. If it's this "

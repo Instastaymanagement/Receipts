@@ -1,5 +1,6 @@
 """Pure helpers: account resolution and matching receipts to existing board items."""
 
+import re
 from datetime import date
 from itertools import combinations
 
@@ -222,12 +223,15 @@ def find_bank_match(rows: list[dict], total: float, when: date, last4s: set[str]
     pool = [r for r in rows if fits(r)]
     single = [r for r in pool if abs(r["amount"] - total) <= 0.01]
     if strict:
-        return single if len(single) == 1 else None
+        return single if len(single) == 1 else _one_of_identical(single)
     if single:
         gaps = sorted(abs((r["date"] - when).days) for r in single)
         if len(single) == 1 or gaps[0] < gaps[1]:
             return [min(single, key=lambda r: abs((r["date"] - when).days))]
-        return None  # same amount on two lines equally close: let a person decide
+        closest = [r for r in single if abs((r["date"] - when).days) == gaps[0]]
+        # Two charges for the same amount on the same day, account and store (two identical orders) are
+        # interchangeable: take one; the other stays open for its own receipt.
+        return _one_of_identical(closest)  # otherwise equally close but different: let a person decide
 
     groups: dict[tuple, list[dict]] = {}
     for r in pool:
@@ -262,6 +266,44 @@ def find_bank_match(rows: list[dict], total: float, when: date, last4s: set[str]
                     if len(found) > 1:
                         return None
     return found[0] if found else None
+
+
+def _one_of_identical(lines: list[dict]) -> list[dict] | None:
+    """One line when every line is the same charge (amount, day, account, store), else None."""
+    if not lines:
+        return None
+    keys = {(round(r["amount"], 2), r["date"], r["last4"], _merchant(r["name"])) for r in lines}
+    return [min(lines, key=lambda r: str(r["id"]))] if len(keys) == 1 else None
+
+
+def same_merchant(vendor: str, merchant: str) -> bool:
+    """Loose match between the receipt's vendor and a card statement's merchant text ("Bud Shawson" vs
+    "BVD SHAWSON MISSISSAUGA", "Petro-Canada" vs "PETRO-CANADA 00409 LONDON"): a shared word of 4+ letters."""
+    words = lambda t: {w for w in re.findall(r"[a-z]{4,}", (t or "").lower())
+                       if w not in {"store", "inc", "ltd", "the", "canada", "online", "payment", "transfer", "debit"}}
+    v, m = words(vendor), words(merchant)
+    return bool(v & m) or any(a in b or b in a for a in v for b in m if min(len(a), len(b)) >= 5)
+
+
+CANCELLED = re.compile(r"\b(cancel(l?ed)?|reversal|reversed|returned|reject(ed)?)\b", re.I)
+
+
+def pair_cancelled(credits: list[dict], debits: list[dict], max_days: int = 5) -> list[tuple[dict, dict]]:
+    """(credit, debit) pairs where the bank sent money and took it back: a Money In line saying the transfer was
+    cancelled/returned ("INTERAC ETRNSFR CANCEL ...") for exactly the amount of an open Money Out line on the same
+    account a few days earlier or later. Each line is used once; identical debits are interchangeable."""
+    pairs, used = [], set()
+    for c in sorted(credits, key=lambda r: (r["date"], str(r["id"]))):
+        if not CANCELLED.search(c["name"] or ""):
+            continue
+        cands = [d for d in debits if d["id"] not in used and d["last4"] == c["last4"]
+                 and abs(d["amount"] - c["amount"]) <= 0.005 and abs((c["date"] - d["date"]).days) <= max_days]
+        if not cands:
+            continue
+        d = min(cands, key=lambda d: (abs((c["date"] - d["date"]).days), str(d["id"])))
+        used.add(d["id"])
+        pairs.append((c, d))
+    return pairs
 
 
 def _pick_charges(groups: dict[tuple, list[dict]], charges: list[float]) -> list[dict] | None:
