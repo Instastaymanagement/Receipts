@@ -276,11 +276,29 @@ def _one_of_identical(lines: list[dict]) -> list[dict] | None:
     return [min(lines, key=lambda r: str(r["id"]))] if len(keys) == 1 else None
 
 
+# Short names banks print for some billers and stores (NGRID06 = National Grid, AMZN Mktp = Amazon).
+MERCHANT_ALIASES = {"ngrid": "national grid", "amzn": "amazon", "wal-mart": "walmart", "wal mart": "walmart",
+                    "wm supercenter": "walmart", "costco whse": "costco", "comcast": "comcast xfinity",
+                    "xfinity": "xfinity comcast", "hd ": "home depot "}
+
+ETRANSFER = re.compile(r"\b(interac|e-?transfer|etrnsfr)\b", re.I)
+
+
+def etransfer_ref(name: str) -> str | None:
+    """The reference code an Interac e-transfer line ends with ("...PA 20263431724CA5EC4" -> "CA5EC4")."""
+    m = re.search(r"\d{6,}([A-Z0-9]{6})\s*$", name or "")
+    return m.group(1) if m and ETRANSFER.search(name or "") else None
+
+
 def same_merchant(vendor: str, merchant: str) -> bool:
     """Loose match between the receipt's vendor and a card statement's merchant text ("Bud Shawson" vs
     "BVD SHAWSON MISSISSAUGA", "Petro-Canada" vs "PETRO-CANADA 00409 LONDON"): a shared word of 4+ letters."""
-    words = lambda t: {w for w in re.findall(r"[a-z]{4,}", (t or "").lower())
-                       if w not in {"store", "inc", "ltd", "the", "canada", "online", "payment", "transfer", "debit"}}
+    def words(t):
+        t = (t or "").lower()
+        for short, full in MERCHANT_ALIASES.items():
+            t = re.sub(rf"\b{short}", f" {full} ", t)
+        return {w for w in re.findall(r"[a-z]{4,}", t)
+                if w not in {"store", "inc", "ltd", "the", "canada", "online", "payment", "transfer", "debit"}}
     v, m = words(vendor), words(merchant)
     return bool(v & m) or any(a in b or b in a for a in v for b in m if min(len(a), len(b)) >= 5)
 

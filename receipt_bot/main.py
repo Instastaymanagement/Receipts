@@ -19,7 +19,7 @@ import re
 from .extractor import IMAGE_TYPES, MAX_IMAGE_BYTES, TEXT_TYPES, Extractor, Receipt
 from .matching import (
     already_logged, booking_month, combine_receipts, is_fee_line, pair_identical, file_logged, split_by_property, split_logged, find_duplicate, find_statement_match,
-    resolve_account, resolve_property, same_merchant,
+    resolve_account, resolve_property, same_merchant, ETRANSFER, etransfer_ref,
 )
 from .monday_api import Monday
 from .slack_api import Slack
@@ -276,7 +276,12 @@ class Runner:
                 self.link_bank(country, board_id, item, bank)
                 return True
             bank = self.bank.find(country, amount, when, account, late=False, vendor=vendor)
-            if not bank or not all(same_merchant(vendor, r["name"]) or is_fee_line(r["name"]) for r in bank.rows):
+            # An e-transfer line names the recipient's handle, not the vendor: it counts when the post quotes its
+            # reference code, or the receipt's account is known (find already kept to that account).
+            etransfer_ok = lambda r: ETRANSFER.search(r["name"]) and (
+                (etransfer_ref(r["name"]) or "~") in notes or bool(account_last4s(country, account)))
+            if not bank or not all(same_merchant(vendor, r["name"]) or is_fee_line(r["name"]) or etransfer_ok(r)
+                                   for r in bank.rows):
                 return False
             self.link_bank(country, board_id, item, bank)
             return True

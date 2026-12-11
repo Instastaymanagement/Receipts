@@ -106,3 +106,16 @@ def test_cancelled_transfer_settles_both_lines():
 def test_store_purchase_does_not_grab_a_later_same_amount_charge():
     b = _bank(out=[row(1, 42.18, date(2026, 12, 20), "1001", "Amazon", board=4, board_id=4)])
     assert b.find("Canada", 42.18, date(2026, 11, 22), None, late=False, vendor="Amazon.ca") is None
+
+
+from receipt_bot.matching import etransfer_ref
+
+
+def test_bank_abbreviations():
+    assert same_merchant("National Grid", "Online Transfer / Payment: Debit to NGRID06 - WALEED ABDULELAH")
+    assert same_merchant("Amazon", "AMZN Mktp CA*AB12")
+
+
+def test_etransfer_reference():
+    assert etransfer_ref("INTERAC ETRNSFR SENT THISTLEDOWN AND EVANS PA 20263431724CA5EC4") == "CA5EC4"
+    assert etransfer_ref("Amazon 20263431724CA5EC4") is None
