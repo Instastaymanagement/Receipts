@@ -2,10 +2,11 @@ name: Nightly receipts
 
 on:
   schedule:
-    # 9 pm Toronto. GitHub cron is UTC, so both run and the script keeps
-    # whichever one is 9 pm local that day (EDT = 01:00 UTC, EST = 02:00 UTC).
-    - cron: "0 1 * * *"
+    # 9 pm Toronto (EST; 10 pm in summer), plus a midnight backup. GitHub sometimes drops or
+    # delays scheduled runs by hours, so whichever trigger fires does the work; the bot skips
+    # posts it already handled, so a second run the same night only picks up new posts.
     - cron: "0 2 * * *"
+    - cron: "0 5 * * *"
   workflow_dispatch:
     inputs:
       dry_run:

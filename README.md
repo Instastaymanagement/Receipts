@@ -1,6 +1,6 @@
 # Receipts bot
 
-Every night at **9 pm Toronto time**, this reads new receipts posted in the Slack receipts channel and enters them on the monthly expense board in the **USA** or **Canada** folder of **Instastay Automated** on Monday.com.
+Every night at **9 pm Toronto time** (with a midnight backup run in case GitHub drops the first), this reads new receipts posted in the Slack receipts channel and enters them on the monthly expense board in the **USA** or **Canada** folder of **Instastay Automated** on Monday.com.
 
 ```
 Slack #expense-receipts ──► GitHub Actions (nightly) ──► Claude reads each receipt
@@ -151,9 +151,8 @@ pytest -q
 - `receipt_bot/matching.py`: account lookup, duplicate and statement-line matching
 - `receipt_bot/bank.py`: reads the Bank Statements boards to find the line that paid each receipt
 - `receipt_bot/diagnose.py`: the rules behind the bank boards' Issue column
-- `receipt_bot/schedule.py`: 9 pm Toronto check (handles daylight saving)
 - `receipt_bot/config.py`: column IDs, account and category labels
 - `receipt_bot/boards.py`: finds or creates each month's board
 - `boards.json`: template boards, folders, and older boards
 - `property_aliases.json`: team nicknames for properties
-- `.github/workflows/receipts.yml`: cron schedule
+- `.github/workflows/receipts.yml`: cron schedule (9 pm Toronto plus a midnight backup; a second run only picks up new posts)

@@ -117,7 +117,6 @@ PROPERTY_ADDRESS_COLUMNS = {
 }
 
 TIMEZONE = "America/Toronto"
-RUN_HOUR_LOCAL = 21
 
 # How far back to look in Slack. Covers missed nights and ⚠️ posts that get fixed later.
 LOOKBACK_DAYS = int(os.environ.get("LOOKBACK_DAYS", "7"))
