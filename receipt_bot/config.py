@@ -71,7 +71,8 @@ BANK = {
 # Last 4 digits of each synced bank account -> the expense board's Account label.
 # Accounts not listed here (e.g. Amex 1007, Chase) aren't synced, so the bot can't check them.
 BANK_ACCOUNTS = {
-    # Amex ••2416 and Chase ••4453/••6058 are synced too, but have no Account label on the expense boards.
+    # Amex ••2416 is synced too, but has no Account label on the expense boards. The personal Chase cards
+    # (••4453, ••6058) are not synced.
     "USA": {
         "2611": "Mercury", "8864": "Mercury", "3334": "Mercury", "0000": "Mercury",
         "1002": "Amex 1002", "1007": "Amex 1007", "7543": "Checking 7543", "3624": "Chase 3624",

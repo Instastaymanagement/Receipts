@@ -14,8 +14,14 @@ from .config import (
     BANK, BANK_ACCOUNTS, BANK_DAYS_AFTER, BANK_DAYS_BEFORE, BANK_DAYS_LATE, BANK_REFUND_DAYS,
     BANK_REFUND_ORIGINAL_DAYS, BANK_SETTLED, BOARDS,
 )
-from .matching import find_bank_match, find_refund_original
+from .matching import find_bank_match, find_refund_original, pair_cancelled, same_merchant
 from .monday_api import Monday
+
+# Bills paid after their bill date: bank lines that are bill payments, or the usual utility/telecom billers.
+# Only these get the "first payment to that biller after the bill date" match; a store purchase never does.
+BILL_LINE = re.compile(r"\b(bill payment|debit to|autopay|auto pay|pre-?auth|pad|direct debit|misc payment)\b", re.I)
+BILLER = re.compile(r"\b(comcast|xfinity|eversource|national grid|enbridge|hydro|verizon|duquesne|dominion|"
+                    r"washington gas|rogers|bell|union gas|london hydro|peoples gas|columbia gas|water|sewer)\b", re.I)
 
 MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
           "November", "December"]
@@ -169,14 +175,15 @@ class BankStatements:
                 credits.append({**row, "amount": money_in})
         self._rows[board_id], self._credits[board_id] = out, credits
 
-    def find_refund(self, country: str, total: float, when: date, account: str | None) -> BankMatch | None:
+    def find_refund(self, country: str, total: float, when: date, account: str | None,
+                    vendor: str | None = None) -> BankMatch | None:
         """The bank credit for a refund receipt, if its original purchase has already been matched.
 
         The credit is the only open Money In line for this amount dated from 2 days before to
         BANK_REFUND_DAYS after the refund receipt (on the receipt's account if known). The original is a
         Matched purchase from the same store on the same account, for at least this amount, within
-        BANK_REFUND_ORIGINAL_DAYS before the credit. No matched original: None, so the credit stays for
-        a person to review."""
+        BANK_REFUND_ORIGINAL_DAYS before the credit. With no matched original, the credit is still taken when its
+        name is the refund's store (vendor), since a store credit for exactly the refund amount is that refund."""
         last4s = account_last4s(country, account)
         if last4s is not None and not last4s:
             return None
@@ -191,15 +198,17 @@ class BankStatements:
         purchases = [r for m in months_around(earliest, BANK_REFUND_ORIGINAL_DAYS + BANK_REFUND_DAYS)
                      for r in self.rows(country, m)]
         original = find_refund_original(purchases, credit, BANK_REFUND_ORIGINAL_DAYS)
-        if not original:
+        if not original and not (vendor and same_merchant(vendor, credit["name"])):
             return None
         return BankMatch([credit], BANK_ACCOUNTS[country].get(credit["last4"]), original)
 
     def find(self, country: str, total: float, when: date, account: str | None,
-             paid_month: str | None = None, late: bool = True, charges: list[float] | None = None) -> BankMatch | None:
+             paid_month: str | None = None, late: bool = True, charges: list[float] | None = None,
+             vendor: str | None = None) -> BankMatch | None:
         """The bank line(s) that paid this receipt. paid_month: the receipt was booked to the month
         it was paid in, so look anywhere in that month's bank board. late=False: don't look for a bill
-        paid up to BANK_DAYS_LATE later (the sweep, where a recurring bill would grab next month's line)."""
+        paid up to BANK_DAYS_LATE later by amount alone (the sweep). vendor: also take the first payment to that biller
+        for the amount within BANK_DAYS_LATE of the bill date (monthly bills paid later, same amount every month)."""
         last4s = account_last4s(country, account)
         if last4s is not None and not last4s:
             return None  # paid from an account the bank sync doesn't cover
@@ -207,6 +216,9 @@ class BankStatements:
             return [r for m in months for r in self.rows(country, m)
                     if r["reconciliation"] not in BANK_SETTLED and r["id"] not in self.used]
 
+        if paid_month and paid_month < when.strftime("%Y-%m"):
+            # Booked to an earlier month ("November payout" sent Dec 9): the money still left on the receipt date.
+            paid_month = None
         if paid_month:
             found = find_bank_match(open_rows([paid_month]), total, when, last4s, BANK_DAYS_BEFORE, BANK_DAYS_AFTER,
                                     any_date=True)
@@ -217,6 +229,15 @@ class BankStatements:
                 # Paid later (bills, invoices): one line for the full amount, up to BANK_DAYS_LATE after.
                 found = find_bank_match(open_rows(months_around(when, BANK_DAYS_LATE)), total, when, last4s,
                                         BANK_DAYS_BEFORE, BANK_DAYS_LATE, strict=True)
+            if not found and vendor:
+                # A monthly bill paid later, with the same amount every month: the first payment to that
+                # biller on or after the bill date pays it (earlier bills have already claimed theirs).
+                rows = [r for r in open_rows(months_around(when, BANK_DAYS_LATE))
+                        if abs(r["amount"] - total) <= 0.01 and 0 <= (r["date"] - when).days <= BANK_DAYS_LATE
+                        and (last4s is None or r["last4"] in last4s) and same_merchant(vendor, r["name"])
+                        and (BILL_LINE.search(r["name"]) or BILLER.search(vendor))]
+                if rows:
+                    found = [min(rows, key=lambda r: (r["date"], str(r["id"])))]
         if not found:
             return None
         return BankMatch(found, BANK_ACCOUNTS[country].get(found[0]["last4"]))
@@ -275,6 +296,30 @@ class BankStatements:
                 r["reconciliation"] = "Matched"
                 fixed.append(r)
         return fixed
+
+    def settle_cancelled(self, country: str, start: date, end: date, today: date) -> int:
+        """Money sent and taken back (a cancelled or returned e-transfer): the Money Out line and the matching
+        cancellation credit cancel out, so both are set to Not an Expense with a note pointing at each other.
+        Returns how many pairs were settled."""
+        cfg = BANK[country]
+        months = months_around(start, (end - start).days)
+        open_ = lambda r: r["reconciliation"] not in BANK_SETTLED and r["posted"] and r["id"] not in self.used
+        credits = [r for m in months for r in self.credits(country, m) if start <= r["date"] <= end and open_(r)]
+        debits = [r for m in months for r in self.rows(country, m) if open_(r)]
+        pairs = pair_cancelled(credits, debits)
+        for credit, debit in pairs:
+            for row, other, what in ((debit, credit, "cancelled by"), (credit, debit, "cancels")):
+                self.used.add(row["id"])
+                row["notes"] = (row["notes"] + "\n" + f"Cancelled transfer: {what} bank item {other['id']} "
+                                f"('{other['name']}' ${other['amount']:,.2f} on {other['date']:%b %d}), so no money moved. "
+                                f"Set Not an Expense by the receipt bot {today:%Y-%m-%d}.").strip()
+                self.monday.update_item(row["board_id"], row["id"], {
+                    cfg["reconciliation"]: {"label": "Not an Expense"},
+                    cfg["issue"]: None,
+                    cfg["notes"]: {"text": row["notes"]},
+                })
+                row["reconciliation"], row["issue"] = "Not an Expense", ""
+        return len(pairs)
 
     def open_lines(self, country: str, start: date, end: date) -> list[dict]:
         """Posted Money Out lines dated start..end that nobody has matched yet (and no receipt claimed this run)."""

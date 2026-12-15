@@ -1,5 +1,6 @@
 """Pure helpers: account resolution and matching receipts to existing board items."""
 
+import re
 from datetime import date
 from itertools import combinations
 
@@ -222,12 +223,15 @@ def find_bank_match(rows: list[dict], total: float, when: date, last4s: set[str]
     pool = [r for r in rows if fits(r)]
     single = [r for r in pool if abs(r["amount"] - total) <= 0.01]
     if strict:
-        return single if len(single) == 1 else None
+        return single if len(single) == 1 else _one_of_identical(single)
     if single:
         gaps = sorted(abs((r["date"] - when).days) for r in single)
         if len(single) == 1 or gaps[0] < gaps[1]:
             return [min(single, key=lambda r: abs((r["date"] - when).days))]
-        return None  # same amount on two lines equally close: let a person decide
+        closest = [r for r in single if abs((r["date"] - when).days) == gaps[0]]
+        # Two charges for the same amount on the same day, account and store (two identical orders) are
+        # interchangeable: take one; the other stays open for its own receipt.
+        return _one_of_identical(closest)  # otherwise equally close but different: let a person decide
 
     groups: dict[tuple, list[dict]] = {}
     for r in pool:
@@ -262,6 +266,62 @@ def find_bank_match(rows: list[dict], total: float, when: date, last4s: set[str]
                     if len(found) > 1:
                         return None
     return found[0] if found else None
+
+
+def _one_of_identical(lines: list[dict]) -> list[dict] | None:
+    """One line when every line is the same charge (amount, day, account, store), else None."""
+    if not lines:
+        return None
+    keys = {(round(r["amount"], 2), r["date"], r["last4"], _merchant(r["name"])) for r in lines}
+    return [min(lines, key=lambda r: str(r["id"]))] if len(keys) == 1 else None
+
+
+# Short names banks print for some billers and stores (NGRID06 = National Grid, AMZN Mktp = Amazon).
+MERCHANT_ALIASES = {"ngrid": "national grid", "amzn": "amazon", "wal-mart": "walmart", "wal mart": "walmart",
+                    "wm supercenter": "walmart", "costco whse": "costco", "comcast": "comcast xfinity",
+                    "xfinity": "xfinity comcast", "hd ": "home depot "}
+
+ETRANSFER = re.compile(r"\b(interac|e-?transfer|etrnsfr)\b", re.I)
+
+
+def etransfer_ref(name: str) -> str | None:
+    """The reference code an Interac e-transfer line ends with ("...PA 20263431724CA5EC4" -> "CA5EC4")."""
+    m = re.search(r"\d{6,}([A-Z0-9]{6})\s*$", name or "")
+    return m.group(1) if m and ETRANSFER.search(name or "") else None
+
+
+def same_merchant(vendor: str, merchant: str) -> bool:
+    """Loose match between the receipt's vendor and a card statement's merchant text ("Bud Shawson" vs
+    "BVD SHAWSON MISSISSAUGA", "Petro-Canada" vs "PETRO-CANADA 00409 LONDON"): a shared word of 4+ letters."""
+    def words(t):
+        t = (t or "").lower()
+        for short, full in MERCHANT_ALIASES.items():
+            t = re.sub(rf"\b{short}", f" {full} ", t)
+        return {w for w in re.findall(r"[a-z]{4,}", t)
+                if w not in {"store", "inc", "ltd", "the", "canada", "online", "payment", "transfer", "debit"}}
+    v, m = words(vendor), words(merchant)
+    return bool(v & m) or any(a in b or b in a for a in v for b in m if min(len(a), len(b)) >= 5)
+
+
+CANCELLED = re.compile(r"\b(cancel(l?ed)?|reversal|reversed|returned|reject(ed)?)\b", re.I)
+
+
+def pair_cancelled(credits: list[dict], debits: list[dict], max_days: int = 5) -> list[tuple[dict, dict]]:
+    """(credit, debit) pairs where the bank sent money and took it back: a Money In line saying the transfer was
+    cancelled/returned ("INTERAC ETRNSFR CANCEL ...") for exactly the amount of an open Money Out line on the same
+    account a few days earlier or later. Each line is used once; identical debits are interchangeable."""
+    pairs, used = [], set()
+    for c in sorted(credits, key=lambda r: (r["date"], str(r["id"]))):
+        if not CANCELLED.search(c["name"] or ""):
+            continue
+        cands = [d for d in debits if d["id"] not in used and d["last4"] == c["last4"]
+                 and abs(d["amount"] - c["amount"]) <= 0.005 and abs((c["date"] - d["date"]).days) <= max_days]
+        if not cands:
+            continue
+        d = min(cands, key=lambda d: (abs((c["date"] - d["date"]).days), str(d["id"])))
+        used.add(d["id"])
+        pairs.append((c, d))
+    return pairs
 
 
 def _pick_charges(groups: dict[tuple, list[dict]], charges: list[float]) -> list[dict] | None:
@@ -299,8 +359,16 @@ def find_refund_original(purchases: list[dict], credit: dict, max_days: int) -> 
     return max(exact or cands, key=lambda p: p["date"])
 
 
+ROUNDING_LINE = re.compile(r"\b(rounding|round-?off|adjustment|penny)\b", re.I)
+
+
+def is_rounding_line(name: str | None, price: float | None) -> bool:
+    """A few-cents "Rounding adjustment" line on a statement, which belongs to no property."""
+    return bool(price) and abs(price) <= 5 and bool(ROUNDING_LINE.search(name or ""))
+
+
 def split_by_property(lines: list[tuple[str | None, float | None]], valid_ids, total: float,
-                      tax: float | None) -> list[tuple[str, float, float, list[int]]] | None:
+                      tax: float | None, names: list[str] | None = None) -> list[tuple[str, float, float, list[int]]] | None:
     """Split one receipt into one part per property when its lines are each assigned to a property
     (e.g. a garbage-collection statement for 5 properties).
 
@@ -311,8 +379,15 @@ def split_by_property(lines: list[tuple[str | None, float | None]], valid_ids, t
     rounding left over goes on the last part, so the parts always add up to the total.
     """
     priced = [(i, pid, price) for i, (pid, price) in enumerate(lines) if price]
+    # A rounding line with no property goes on the largest property's share.
+    rounding = [(i, price) for i, pid, price in priced
+                if pid not in valid_ids and names and i < len(names) and is_rounding_line(names[i], price)]
+    priced = [(i, pid, price) for i, pid, price in priced if i not in {j for j, _ in rounding}]
     if not priced or any(pid not in valid_ids for _, pid, _ in priced):
         return None
+    if rounding:
+        biggest = max(priced, key=lambda t: t[2])[1]
+        priced += [(i, biggest, price) for i, price in rounding]
     order: list[str] = []
     sums: dict[str, float] = {}
     idx: dict[str, list[int]] = {}
