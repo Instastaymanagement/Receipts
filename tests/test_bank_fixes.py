@@ -119,3 +119,18 @@ def test_bank_abbreviations():
 def test_etransfer_reference():
     assert etransfer_ref("INTERAC ETRNSFR SENT THISTLEDOWN AND EVANS PA 20263431724CA5EC4") == "CA5EC4"
     assert etransfer_ref("Amazon 20263431724CA5EC4") is None
+
+
+from receipt_bot.matching import split_by_property
+
+
+def test_rounding_line_goes_to_largest_share():
+    lines = [("a", 8000.0), ("b", 5115.99), (None, 0.01)]
+    parts = split_by_property(lines, {"a", "b"}, 13116.0, None, names=["Unit A", "Unit B", "Rounding adjustment"])
+    assert parts and round(sum(p[1] for p in parts), 2) == 13116.0
+    assert dict((p[0], p[1]) for p in parts)["a"] == 8000.01
+
+
+def test_unnamed_line_still_blocks_split():
+    assert split_by_property([("a", 50.0), ("b", 40.0), (None, 10.0)], {"a", "b"}, 100.0, None,
+                             names=["x", "y", "Amount owed by Waleed"]) is None

@@ -19,7 +19,7 @@ import re
 from .extractor import IMAGE_TYPES, MAX_IMAGE_BYTES, TEXT_TYPES, Extractor, Receipt
 from .matching import (
     already_logged, booking_month, combine_receipts, is_fee_line, pair_identical, file_logged, split_by_property, split_logged, find_duplicate, find_statement_match,
-    resolve_account, resolve_property, same_merchant, ETRANSFER, etransfer_ref,
+    resolve_account, resolve_property, same_merchant, ETRANSFER, etransfer_ref, is_rounding_line,
 )
 from .monday_api import Monday
 from .slack_api import Slack
@@ -546,7 +546,7 @@ class Runner:
         if r.message_property_id in self.props_by_id:
             return None
         split = split_by_property([(li.property_id, li.price) for li in r.line_items],
-                                  self.props_by_id, r.total, r.tax)
+                                  self.props_by_id, r.total, r.tax, names=[li.name for li in r.line_items])
         if not split or len({self.props_by_id[pid]["country"] for pid, *_ in split}) != 1:
             return None
         names = ", ".join(self.props_by_id[pid]["name"] for pid, *_ in split)
@@ -563,7 +563,8 @@ class Runner:
         print(f"Split failed for {r.vendor} (total {r.total}, tax {r.tax}): "
               + "; ".join(f"{li.name[:50]} = {li.price} [{self.props_by_id.get(li.property_id or '', {}).get('name', li.property_id)}]"
                           for li in r.line_items))
-        unmatched = [li.name for li in r.line_items if li.price and li.property_id not in self.props_by_id]
+        unmatched = [li.name for li in r.line_items if li.price and li.property_id not in self.props_by_id
+                     and not is_rounding_line(li.name, li.price)]
         if unmatched:
             shown = "; ".join(f"'{n[:60]}'" for n in unmatched[:5]) + (" ..." if len(unmatched) > 5 else "")
             return (f"This statement covers several properties, but {len(unmatched)} line(s) don't name a listed "

@@ -359,8 +359,16 @@ def find_refund_original(purchases: list[dict], credit: dict, max_days: int) -> 
     return max(exact or cands, key=lambda p: p["date"])
 
 
+ROUNDING_LINE = re.compile(r"\b(rounding|round-?off|adjustment|penny)\b", re.I)
+
+
+def is_rounding_line(name: str | None, price: float | None) -> bool:
+    """A few-cents "Rounding adjustment" line on a statement, which belongs to no property."""
+    return bool(price) and abs(price) <= 5 and bool(ROUNDING_LINE.search(name or ""))
+
+
 def split_by_property(lines: list[tuple[str | None, float | None]], valid_ids, total: float,
-                      tax: float | None) -> list[tuple[str, float, float, list[int]]] | None:
+                      tax: float | None, names: list[str] | None = None) -> list[tuple[str, float, float, list[int]]] | None:
     """Split one receipt into one part per property when its lines are each assigned to a property
     (e.g. a garbage-collection statement for 5 properties).
 
@@ -371,8 +379,15 @@ def split_by_property(lines: list[tuple[str | None, float | None]], valid_ids, t
     rounding left over goes on the last part, so the parts always add up to the total.
     """
     priced = [(i, pid, price) for i, (pid, price) in enumerate(lines) if price]
+    # A rounding line with no property goes on the largest property's share.
+    rounding = [(i, price) for i, pid, price in priced
+                if pid not in valid_ids and names and i < len(names) and is_rounding_line(names[i], price)]
+    priced = [(i, pid, price) for i, pid, price in priced if i not in {j for j, _ in rounding}]
     if not priced or any(pid not in valid_ids for _, pid, _ in priced):
         return None
+    if rounding:
+        biggest = max(priced, key=lambda t: t[2])[1]
+        priced += [(i, biggest, price) for i, price in rounding]
     order: list[str] = []
     sums: dict[str, float] = {}
     idx: dict[str, list[int]] = {}
